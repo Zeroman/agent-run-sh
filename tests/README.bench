@@ -1,0 +1,2 @@
+Benchmark helpers live here. Large generated scripts are kept separate from `run.sh`
+so performance tests do not change normal behavior.
