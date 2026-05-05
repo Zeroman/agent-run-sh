@@ -37,11 +37,20 @@
 # - matching can start at any segment, and can skip segments
 # - segment internals are not matched as subsequences
 
+RUN_SH_MIN_BASH_MAJOR=4
+if [[ -z "${BASH_VERSINFO[0]:-}" || "${BASH_VERSINFO[0]}" -lt "$RUN_SH_MIN_BASH_MAJOR" ]]; then
+    echo "Error: run.sh requires Bash ${RUN_SH_MIN_BASH_MAJOR}.0 or newer; current version is ${BASH_VERSION:-unknown}." >&2
+    exit 2
+fi
+
 cur_dir=$PWD
-# Use a more robust way to get the script's directory
-cur_path=$(readlink -f "$0")
-cur_workdir=$(dirname "$cur_path")
+cur_path="${BASH_SOURCE[0]}"
+if [[ "$cur_path" != */* ]]; then
+    cur_path="$(command -v "$cur_path")"
+fi
+cur_workdir=$(cd "$(dirname "$cur_path")" && pwd -L)
 cur_filename=$(basename "$cur_path")
+cur_path="${cur_workdir}/${cur_filename}"
 
 # --- Cached Index Data ---
 # These globals are populated once per process. They cache the scanned command
@@ -49,6 +58,7 @@ cur_filename=$(basename "$cur_path")
 SCAN_DATA=""
 CMD_DATA=""
 HANDLER_DATA=""
+RUN_SH_FIELD_SEP=$'\034'
 declare -a CMD_NAMES=()
 declare -a HANDLER_NAMES=()
 declare -A CMD_LOOKUP=()
@@ -147,10 +157,10 @@ _internal_fuzzy_highlight_path() {
 _internal_scan_script_index() {
     # Single source scan for both commands and handlers.
     # Output format:
-    #   cmd@name@alias@comment
-    #   handler@prefix_*@@comment
-    awk '
-        BEGIN { OFS="@" ; ORS="\n" }
+    #   cmd<sep>name<sep>alias<sep>comment
+    #   handler<sep>prefix_*<sep><sep>comment
+    awk -v sep="$RUN_SH_FIELD_SEP" '
+        BEGIN { OFS=sep ; ORS="\n" }
         { lines[NR] = $0 }
 
         function extract_comment(idx, rest_of_line,    comment_part) {
@@ -224,25 +234,70 @@ _internal_extract_scan_data() {
     local type="$1"
     local scan_data="$2"
 
-    awk -F@ -v type="$type" '
+    awk -F "$RUN_SH_FIELD_SEP" -v sep="$RUN_SH_FIELD_SEP" -v type="$type" '
         $1 == type {
-            print $2 "@" $3 "@" $4
+            print $2 sep $3 sep $4
         }
     ' <<< "$scan_data"
 }
 
 _internal_load_scan_data() {
-    local name alias comment prefix
+    local name alias comment prefix scan_data cmd_data handler_data
+    local has_conflict=0
+    local -A cmd_name_seen=()
+    local -A alias_seen=()
 
     if [[ -n "$SCAN_DATA" ]]; then
         return
     fi
 
-    SCAN_DATA=$(_internal_scan_script_index)
-    CMD_DATA=$(_internal_extract_scan_data "cmd" "$SCAN_DATA")
-    HANDLER_DATA=$(_internal_extract_scan_data "handler" "$SCAN_DATA")
+    scan_data=$(_internal_scan_script_index)
+    cmd_data=$(_internal_extract_scan_data "cmd" "$scan_data")
+    handler_data=$(_internal_extract_scan_data "handler" "$scan_data")
 
-    while IFS='@' read -r name alias comment
+    while IFS="$RUN_SH_FIELD_SEP" read -r name alias _
+    do
+        [[ -z "$name" ]] && continue
+        if [[ -n "${cmd_name_seen[$name]:-}" ]]; then
+            echo "Error: duplicate command name '$name': cmd_$name is defined more than once." >&2
+            has_conflict=1
+        else
+            cmd_name_seen["$name"]=1
+        fi
+    done <<< "$cmd_data"
+
+    while IFS="$RUN_SH_FIELD_SEP" read -r name alias _
+    do
+        [[ -z "$name" || -z "$alias" ]] && continue
+        if [[ -n "${cmd_name_seen[$alias]:-}" ]]; then
+            echo "Error: alias '$alias' for cmd_$name conflicts with command name cmd_$alias." >&2
+            has_conflict=1
+        fi
+        if [[ -n "${alias_seen[$alias]:-}" ]]; then
+            echo "Error: duplicate alias '$alias': cmd_${alias_seen[$alias]} and cmd_$name." >&2
+            has_conflict=1
+        else
+            alias_seen["$alias"]="$name"
+        fi
+    done <<< "$cmd_data"
+
+    if [[ $has_conflict -ne 0 ]]; then
+        return 1
+    fi
+
+    SCAN_DATA="$scan_data"
+    CMD_DATA="$cmd_data"
+    HANDLER_DATA="$handler_data"
+
+    CMD_NAMES=()
+    HANDLER_NAMES=()
+    CMD_LOOKUP=()
+    CMD_ALIAS_BY_NAME=()
+    CMD_COMMENT_BY_NAME=()
+    HANDLER_EXISTS=()
+    HANDLER_COMMENT_BY_NAME=()
+
+    while IFS="$RUN_SH_FIELD_SEP" read -r name alias comment
     do
         [[ -z "$name" ]] && continue
         CMD_NAMES+=("$name")
@@ -254,7 +309,7 @@ _internal_load_scan_data() {
         fi
     done <<< "$CMD_DATA"
 
-    while IFS='@' read -r name _ comment
+    while IFS="$RUN_SH_FIELD_SEP" read -r name _ comment
     do
         [[ -z "$name" ]] && continue
         HANDLER_NAMES+=("$name")
@@ -266,12 +321,12 @@ _internal_load_scan_data() {
 }
 
 _internal_scan_script_commands() {
-    _internal_load_scan_data
+    _internal_load_scan_data || return $?
     printf '%s\n' "$CMD_DATA"
 }
 
 _internal_scan_script_handlers() {
-    _internal_load_scan_data
+    _internal_load_scan_data || return $?
     printf '%s\n' "$HANDLER_DATA"
 }
 
@@ -337,7 +392,7 @@ find_exact_cmd() {
     local cmd="$1"
     local resolved
 
-    _internal_load_scan_data
+    _internal_load_scan_data || return 1
     resolved="${CMD_LOOKUP[$cmd]:-}"
     if [[ -n "$resolved" ]]; then
         echo "$resolved"
@@ -347,13 +402,35 @@ find_exact_cmd() {
     return 2 # No command found
 }
 
+_internal_find_handler_prefix() {
+    local cmd_name="$1"
+    local name prefix
+    local best_prefix=""
+
+    _internal_load_scan_data || return 1
+    for name in "${HANDLER_NAMES[@]}"; do
+        prefix="${name%\*}"
+        prefix="${prefix%_}"
+        [[ -z "$prefix" ]] && continue
+
+        if [[ "$cmd_name" == "$prefix" || "$cmd_name" == "${prefix}_"* ]]; then
+            if (( ${#prefix} > ${#best_prefix} )); then
+                best_prefix="$prefix"
+            fi
+        fi
+    done
+
+    [[ -n "$best_prefix" ]] || return 1
+    printf '%s\n' "$best_prefix"
+}
+
 
 find_fuzzy_cmd() {
     local cmd="$1"
     local name alias
     local -a fuzzy_matches=()
 
-    _internal_load_scan_data
+    _internal_load_scan_data || return 1
     for name in "${CMD_NAMES[@]}"; do
         alias="${CMD_ALIAS_BY_NAME[$name]}"
         # Check fuzzy rule on name/alias:
@@ -418,7 +495,7 @@ _internal_format_help() {
     local help_line=""
     local other_lines=""
 
-    while IFS='@' read -r name alias _
+    while IFS="$RUN_SH_FIELD_SEP" read -r name alias _
     do
         [[ -z "$name" ]] && continue
         display_name="$name"
@@ -426,7 +503,7 @@ _internal_format_help() {
         (( ${#display_name} > max_len )) && max_len=${#display_name}
     done <<< "$all_data"
 
-    while IFS='@' read -r name alias comment
+    while IFS="$RUN_SH_FIELD_SEP" read -r name alias comment
     do
         [[ -z "$name" ]] && continue
         display_name="$name"
@@ -502,7 +579,7 @@ _run_handler_func() {
     local cmd_arg1="$1"
     local func="run_${cmd_name}_handler"
 
-    echo "run $cmd_name handler:"
+    echo "run $cmd_name handler:" >&2
     if [[ "$cmd_name" == "$cmd_arg1" ]]; then
         "$func" "${@:2}"
     else
@@ -589,7 +666,7 @@ run_main() {
         cmd_args=("${cmd_param[@]:1}")
     fi
 
-    _internal_load_scan_data
+    _internal_load_scan_data || return $?
 
     # 1. Exact match for cmd_*
     local _cmd
@@ -604,11 +681,13 @@ run_main() {
     fi
 
     # 2. Exact match for handler
-    local prefix="${cmd_name%%_*}"
-    local handler_func="run_${prefix}_handler"
+    local prefix handler_func
 
     # Check if a handler function for this prefix exists
-    if [[ -n "${HANDLER_EXISTS[$prefix]:-}" ]] && _internal_has_function "$handler_func"; then
+    if prefix=$(_internal_find_handler_prefix "$cmd_name"); then
+        handler_func="run_${prefix}_handler"
+    fi
+    if [[ -n "${prefix:-}" ]] && _internal_has_function "$handler_func"; then
         _run_handler_func "$prefix" "$@"
         return $?
     fi
@@ -640,10 +719,12 @@ run_main() {
     # --- Handler Dispatch Logic (fallback when no cmd_ function found) ---
     if [[ $# -gt 0 ]]; then
         local arg1="$1"
-        local raw_prefix="${arg1%%_*}"
-        local raw_handler_func="run_${raw_prefix}_handler"
+        local raw_prefix raw_handler_func
 
-        if [[ -n "${HANDLER_EXISTS[$raw_prefix]:-}" ]] && _internal_has_function "$raw_handler_func"; then
+        if raw_prefix=$(_internal_find_handler_prefix "$arg1"); then
+            raw_handler_func="run_${raw_prefix}_handler"
+        fi
+        if [[ -n "${raw_prefix:-}" ]] && _internal_has_function "$raw_handler_func"; then
             _run_handler_func "$raw_prefix" "$@"
             return $?
         fi
@@ -657,7 +738,7 @@ run_main() {
 
 cmd_help() { # Show all available commands and handler prefixes.
     local output
-    _internal_load_scan_data
+    _internal_load_scan_data || return $?
     output=$(_internal_format_help "$CMD_DATA" "$HANDLER_DATA")
     _internal_show_output "$output"
 }
