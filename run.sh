@@ -5,16 +5,19 @@
 #   shell commands without maintaining a separate CLI framework.
 # - Add a new function named `cmd_<name>()`, then run it with `./run.sh <name>`.
 # - Run `./run.sh help` to see discovered commands and aliases.
-# - Run `./run.sh gen` to generate a blank `run.sh` template in the current
-#   directory.
+# - Requires Bash 4.0 or newer.
 #
 # How commands are defined:
 # - `cmd_<name>()` defines a normal command, for example `cmd_test_1()` becomes
 #   `./run.sh test_1`.
 # - `run_<prefix>_handler()` defines a prefix handler, for example
 #   `run_test_handler()` handles `./run.sh test_xxx`.
+# - Command and handler names may contain letters, numbers, and underscores.
 # - Nearby comments become help text.
-# - `alias -> comment` comments provide both alias and help text.
+# - `alias -> comment` comments provide both alias and help text; comments
+#   without `->` provide help text only.
+# - Command names must be unique; aliases must be unique; aliases must not
+#   conflict with command names.
 #
 # Supported comment layouts:
 # - same line: `cmd_test_1() { # a1 -> test 1`
@@ -25,9 +28,20 @@
 #
 # How input is matched and executed:
 # 1. exact command name or alias
-# 2. exact handler prefix like `test_*`
-# 3. path route like `tests/*`
+# 2. handler prefix like `test_*`; the longest matching handler prefix wins
+# 3. path route like `tests/*`; the longest matching path prefix wins
 # 4. fuzzy command match
+# 5. raw handler fallback
+#
+# Handler argument rules:
+# - `./run.sh test_demo a b` calls `run_test_handler demo a b`.
+# - `./run.sh test a b` calls `run_test_handler a b`.
+#
+# Path routes:
+# - Register path routes with `add_path_route "tests/" run_pytest`.
+# - Route prefixes must end with `/`.
+# - A path route function receives the full matched path as `$1`, followed by
+#   remaining command arguments.
 #
 # Fuzzy match rules:
 # - command names are split on `_`
@@ -36,6 +50,16 @@
 # - each piece must match the continuous prefix of a later command segment
 # - matching can start at any segment, and can skip segments
 # - segment internals are not matched as subsequences
+#
+# Notes for AI/code agents:
+# - Keep reusable launcher internals above `# --- OS-specific setup ---`.
+# - Keep project-specific commands below `# --- User-defined Commands ---`.
+# - Preserve dispatch order and argument forwarding semantics unless explicitly
+#   changing the launcher contract.
+# - Launcher status messages should go to stderr; command output should remain
+#   on stdout for piping.
+# - Do not introduce Bash features newer than Bash 4 without updating the
+#   version guard.
 
 RUN_SH_MIN_BASH_MAJOR=4
 if [[ -z "${BASH_VERSINFO[0]:-}" || "${BASH_VERSINFO[0]}" -lt "$RUN_SH_MIN_BASH_MAJOR" ]]; then
@@ -536,7 +560,7 @@ _internal_show_output() {
         terminal_lines=24
     fi
 
-    if (( line_count > terminal_lines )); then
+    if [[ -t 1 ]] && (( line_count > terminal_lines )); then
         printf '%s\n' "$output" | less -r
     else
         printf '%s\n' "$output"
