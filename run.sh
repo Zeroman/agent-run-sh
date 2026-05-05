@@ -720,6 +720,10 @@ cmd_gen() { # Generate a fresh run.sh template in the current directory.
         BEGIN { drop_user_commands = 0 }
         /^# --- User-defined Commands ---$/ {
             print
+            print "# Example:"
+            print "# cmd_hello() { # h -> Say hello."
+            print "#     echo \"hello $@\""
+            print "# }"
             drop_user_commands = 1
             next
         }
@@ -736,6 +740,57 @@ cmd_gen() { # Generate a fresh run.sh template in the current directory.
 
     chmod +x "$target"
     echo "Generated: $target"
+}
+
+cmd_update() { # up -> Update run.sh internals before OS-specific setup.
+    local target="${PWD}/run.sh"
+    local marker="# --- OS-specific setup ---"
+    local tmp
+
+    if [[ ! -f "$target" ]]; then
+        echo "run.sh not found: $target" >&2
+        return 1
+    fi
+
+    if ! awk -v marker="$marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$cur_path"; then
+        echo "Marker not found in source: $marker" >&2
+        return 1
+    fi
+
+    if ! awk -v marker="$marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
+        echo "Marker not found in target: $marker" >&2
+        return 1
+    fi
+
+    tmp="$(mktemp "${target}.tmp.XXXXXX")" || return 1
+
+    awk -v marker="$marker" '
+        FNR == NR {
+            if ($0 == marker) {
+                source_done = 1
+            }
+            if (!source_done) {
+                source_prefix = source_prefix $0 ORS
+            }
+            next
+        }
+        !target_done {
+            if ($0 == marker) {
+                printf "%s", source_prefix
+                target_done = 1
+            }
+        }
+        target_done {
+            print
+        }
+    ' "$cur_path" "$target" > "$tmp" || {
+        rm -f "$tmp"
+        return 1
+    }
+
+    chmod --reference="$target" "$tmp" 2>/dev/null || chmod +x "$tmp"
+    mv "$tmp" "$target"
+    echo "Updated: $target"
 }
 
 cmd_test_1() { # a1 -> test 1
