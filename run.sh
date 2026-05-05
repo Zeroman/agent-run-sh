@@ -26,7 +26,8 @@
 # How input is matched and executed:
 # 1. exact command name or alias
 # 2. exact handler prefix like `test_*`
-# 3. fuzzy command match
+# 3. path route like `tests/*`
+# 4. fuzzy command match
 #
 # Fuzzy match rules:
 # - command names are split on `_`
@@ -55,8 +56,27 @@ declare -A CMD_ALIAS_BY_NAME=()
 declare -A CMD_COMMENT_BY_NAME=()
 declare -A HANDLER_EXISTS=()
 declare -A HANDLER_COMMENT_BY_NAME=()
+declare -a RUN_PATH_ROUTE_PREFIXES=()
+declare -a RUN_PATH_ROUTE_FUNCS=()
 
 # --- Utility Functions ---
+add_path_route() {
+    local prefix="$1"
+    local func="$2"
+
+    if [[ -z "$prefix" || -z "$func" ]]; then
+        echo "add_path_route requires a path prefix and function name." >&2
+        return 1
+    fi
+    if [[ "$prefix" != */ ]]; then
+        echo "add_path_route prefix must end with '/': $prefix" >&2
+        return 1
+    fi
+
+    RUN_PATH_ROUTE_PREFIXES+=("$prefix")
+    RUN_PATH_ROUTE_FUNCS+=("$func")
+}
+
 trim() {
     local var="$*"
     var="${var#${var%%[![:space:]]*}}" # remove leading whitespace
@@ -491,12 +511,47 @@ _run_handler_func() {
     fi
 }
 
+_internal_find_path_route_func() {
+    local path="$1"
+    local i prefix func
+    local best_prefix=""
+    local best_func=""
+
+    for ((i = 0; i < ${#RUN_PATH_ROUTE_PREFIXES[@]}; i++)); do
+        prefix="${RUN_PATH_ROUTE_PREFIXES[i]}"
+        func="${RUN_PATH_ROUTE_FUNCS[i]}"
+
+        if [[ "$path" == "$prefix"* && ${#prefix} -gt ${#best_prefix} ]]; then
+            best_prefix="$prefix"
+            best_func="$func"
+        fi
+    done
+
+    [[ -n "$best_func" ]] || return 1
+    printf '%s\n' "$best_func"
+}
+
+_internal_run_path_route() {
+    local path="$1"
+    shift
+    local func
+
+    func=$(_internal_find_path_route_func "$path") || return 2
+    if ! _internal_has_function "$func"; then
+        echo "Error: Path route function '$func' not found for '$path'." >&2
+        return 1
+    fi
+
+    "$func" "$path" "$@"
+}
+
 run_main() {
     # Dispatch flow:
     # 1. exact command / alias
     # 2. exact handler prefix
-    # 3. fuzzy command match
-    # 4. raw handler fallback
+    # 3. path route
+    # 4. fuzzy command match
+    # 5. raw handler fallback
     # If no arguments, show help
     if (($# == 0)); then
         cmd_help
@@ -558,7 +613,17 @@ run_main() {
         return $?
     fi
 
-    # 3. Fuzzy match for cmd_*
+    # 3. Path route match
+    if _internal_run_path_route "$cmd_name" "${cmd_args[@]}"; then
+        return $?
+    else
+        exit_code=$?
+        if [[ $exit_code -ne 2 ]]; then
+            return $exit_code
+        fi
+    fi
+
+    # 4. Fuzzy match for cmd_*
     _cmd=$(find_fuzzy_cmd "$cmd_name" "$CMD_DATA")
     exit_code=$?
     if [[ $exit_code -eq 0 && -n "$_cmd" ]]; then
@@ -628,6 +693,15 @@ _run_fix_handler() { # Handles commands starting with the 'fix_' prefix.
 
 run_dc_handler() { # Handles commands starting with the 'dc_' prefix.
     docker $@
+}
+
+# --- Path Routes ---
+# Route path-like commands before fuzzy matching.
+add_path_route "tests/" run_pytest
+
+run_pytest() {
+    echo "run_pytest $@"
+    # pytest "$@"
 }
 
 # --- User-defined Commands ---

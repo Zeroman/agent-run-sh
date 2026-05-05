@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+RUN_SH="${ROOT_DIR}/run.sh"
+
+if [[ ! -f "$RUN_SH" ]]; then
+    echo "run.sh not found at $RUN_SH" >&2
+    exit 1
+fi
+
+tmp_run_copy="$(mktemp)"
+trap 'rm -f "$tmp_run_copy"' EXIT
+
+# Drop the entrypoint line so sourcing does not execute run_main.
+awk '$0 != "run_main \"$@\""' "$RUN_SH" > "$tmp_run_copy"
+
+# shellcheck disable=SC1090
+source "$tmp_run_copy"
+
+if ! type -t add_path_route >/dev/null 2>&1; then
+    echo "add_path_route is not available after sourcing run.sh" >&2
+    exit 1
+fi
+
+run_pytest() {
+    printf 'pytest path=%s args=%s\n' "$1" "${*:2}"
+}
+
+run_e2e() {
+    printf 'e2e path=%s args=%s\n' "$1" "${*:2}"
+}
+
+add_path_route "tests/" run_pytest
+add_path_route "tests/e2e/" run_e2e
+
+failed=0
+
+actual="$(run_main tests/cc -k smoke)"
+expected="pytest path=tests/cc args=-k smoke"
+if [[ "$actual" == "$expected" ]]; then
+    echo "PASS path route forwards full path and args"
+else
+    echo "FAIL path route forwards full path and args: got '$actual'" >&2
+    failed=1
+fi
+
+actual="$(run_main tests/e2e/login --headed)"
+expected="e2e path=tests/e2e/login args=--headed"
+if [[ "$actual" == "$expected" ]]; then
+    echo "PASS path route uses longest prefix"
+else
+    echo "FAIL path route uses longest prefix: got '$actual'" >&2
+    failed=1
+fi
+
+if add_path_route "bad" run_bad 2>/dev/null; then
+    echo "FAIL path route accepted prefix without trailing slash" >&2
+    failed=1
+else
+    echo "PASS path route rejects prefix without trailing slash"
+fi
+
+if [[ $failed -ne 0 ]]; then
+    exit 1
+fi
+
+echo "All path route checks passed."
