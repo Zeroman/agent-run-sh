@@ -29,10 +29,12 @@
 # 3. fuzzy command match
 #
 # Fuzzy match rules:
-# - segment prefix: `aa` matches `pref_aa_bb`
-# - first-segment prefix: `pre` matches `pref_aa_bb`
-# - first-segment initial + later initials: `pa` matches `pref_aa_bb`
-# - non-matches by design: `ab`, `ra`, `rb`
+# - command names are split on `_`
+# - `_` in the input pattern is ignored
+# - the pattern may be split into non-empty pieces
+# - each piece must match the continuous prefix of a later command segment
+# - matching can start at any segment, and can skip segments
+# - segment internals are not matched as subsequences
 
 cur_dir=$PWD
 # Use a more robust way to get the script's directory
@@ -84,47 +86,41 @@ select_yes_or_no() {
     esac
 }
 
-_internal_fuzzy_highlight() {
-    local term="$1"
-    # Use awk to highlight the characters of the search term within the input lines.
-    awk -v term="$term" '
-        BEGIN {
-            highlight_start = "\033[1;31m"; # Bold Red
-            highlight_end = "\033[0m";      # Reset
-            split(term, chars, "");
-        }
-        {
-            line = $0;
-            last_pos = 1;
-            new_line = "";
-            
-            for (i = 1; i <= length(chars); i++) {
-                char = chars[i];
-                # Use index() for simple, non-regex character search
-                pos = index(substr(line, last_pos), char);
-                
-                if (pos > 0) {
-                    actual_pos = last_pos + pos - 1;
-                    new_line = new_line substr(line, last_pos, actual_pos - last_pos);
-                    new_line = new_line highlight_start substr(line, actual_pos, 1) highlight_end;
-                    last_pos = actual_pos + 1;
-                } else {
-                    # This case should not be hit if the input line is a true fuzzy match,
-                    # but as a fallback, print the rest of the line un-highlighted.
-                    new_line = new_line substr(line, last_pos);
-                    last_pos = length(line) + 1;
-                    break;
-                }
-            }
-            
-            # Append any remaining part of the line
-            if (last_pos <= length(line)) {
-                new_line = new_line substr(line, last_pos);
-            }
-            
-            print new_line;
-        }
-    '
+_internal_fuzzy_highlight_path() {
+    local item="$1"
+    local path="$2"
+    local highlight_start=$'\033[1;31m'
+    local highlight_end=$'\033[0m'
+    local entry index len i segment
+    local -a segments
+    local -A highlight_lens=()
+
+    IFS='_' read -r -a segments <<< "$item"
+
+    for entry in $path; do
+        index="${entry%%:*}"
+        len="${entry#*:}"
+        highlight_lens["$index"]="$len"
+    done
+
+    for ((i = 0; i < ${#segments[@]}; i++)); do
+        segment="${segments[i]}"
+        len="${highlight_lens[$i]:-0}"
+
+        if ((i > 0)); then
+            printf '_'
+        fi
+
+        if ((len > 0)); then
+            printf '%s%s%s%s' \
+                "$highlight_start" \
+                "${segment:0:len}" \
+                "$highlight_end" \
+                "${segment:len}"
+        else
+            printf '%s' "$segment"
+        fi
+    done
 }
 
 # --- Source Scan ---
@@ -260,65 +256,61 @@ _internal_scan_script_handlers() {
 }
 
 # --- Matching Rules ---
-_internal_is_subsequence() {
-    local pattern="$1"
-    local target="$2"
-    local i=0
-    local j=0
+_internal_fuzzy_match_path_from() {
+    local remaining="$1"
+    local start_index="$2"
+    local path="$3"
+    local i seg max_len len pattern_piece segment_piece next_path
 
-    for ((i = 0; i < ${#pattern}; i++)); do
-        local ch="${pattern:i:1}"
-        while ((j < ${#target})) && [[ "${target:j:1}" != "$ch" ]]; do
-            ((j++))
-        done
-        if ((j >= ${#target})); then
-            return 1
+    if [[ -z "$remaining" ]]; then
+        echo "${path# }"
+        return 0
+    fi
+
+    for ((i = start_index; i < ${#_internal_fuzzy_segments[@]}; i++)); do
+        seg="${_internal_fuzzy_segments[i]}"
+        [[ -z "$seg" ]] && continue
+
+        max_len=${#seg}
+        if (( ${#remaining} < max_len )); then
+            max_len=${#remaining}
         fi
-        ((j++))
+
+        for ((len = 1; len <= max_len; len++)); do
+            pattern_piece="${remaining:0:len}"
+            segment_piece="${seg:0:len}"
+            [[ "$pattern_piece" != "$segment_piece" ]] && continue
+
+            next_path="${path} ${i}:${len}"
+            if _internal_fuzzy_match_path_from "${remaining:len}" "$((i + 1))" "$next_path"; then
+                return 0
+            fi
+        done
     done
-    return 0
+
+    return 1
+}
+
+_internal_fuzzy_match_path() {
+    local pattern="$1"
+    local item="$2"
+    local normalized_pattern
+    local -a _internal_fuzzy_segments
+
+    [[ -z "$pattern" || -z "$item" ]] && return 1
+
+    normalized_pattern="${pattern//_/}"
+    [[ -z "$normalized_pattern" ]] && return 1
+
+    IFS='_' read -r -a _internal_fuzzy_segments <<< "$item"
+    _internal_fuzzy_match_path_from "$normalized_pattern" 0 ""
 }
 
 _internal_fuzzy_match() {
     local pattern="$1"
     local item="$2"
-    local first_segment suffix_initials
-    local rest_pattern
-    local i
-    local -a segments
 
-    [[ -z "$pattern" || -z "$item" ]] && return 1
-
-    IFS='_' read -r -a segments <<< "$item"
-    first_segment="${segments[0]}"
-    [[ -z "$first_segment" ]] && return 1
-
-    # Rule 1: any `_` segment can be matched by continuous prefix.
-    for ((i = 0; i < ${#segments[@]}; i++)); do
-        if [[ -n "${segments[i]}" && "${segments[i]}" == "$pattern"* ]]; then
-            return 0
-        fi
-    done
-
-    # Rule 2: anchored initials match.
-    # The pattern must start from the first segment's initial, then continue as
-    # an ordered subsequence of later segment initials.
-    if [[ "${pattern:0:1}" != "${first_segment:0:1}" ]]; then
-        return 1
-    fi
-
-    rest_pattern="${pattern:1}"
-    [[ -z "$rest_pattern" ]] && return 0
-
-    suffix_initials=""
-    for ((i = 1; i < ${#segments[@]}; i++)); do
-        if [[ -n "${segments[i]}" ]]; then
-            suffix_initials+="${segments[i]:0:1}"
-        fi
-    done
-
-    [[ -z "$suffix_initials" ]] && return 1
-    _internal_is_subsequence "$rest_pattern" "$suffix_initials"
+    _internal_fuzzy_match_path "$pattern" "$item" >/dev/null
 }
 
 find_exact_cmd() {
@@ -457,7 +449,7 @@ _internal_show_output() {
 _internal_show_fuzzy_matches() {
     local matches="$1"
     local cmd_name="$2"
-    local name display_name
+    local name alias display_name highlighted_name highlighted_alias name_path alias_path
     local -A selected=()
 
     for name in $matches; do
@@ -466,12 +458,22 @@ _internal_show_fuzzy_matches() {
 
     for name in "${CMD_NAMES[@]}"; do
         [[ -z "${selected[$name]:-}" ]] && continue
-        display_name="$name"
-        if [[ -n "${CMD_ALIAS_BY_NAME[$name]}" ]]; then
-            display_name="$name (${CMD_ALIAS_BY_NAME[$name]})"
+        alias="${CMD_ALIAS_BY_NAME[$name]}"
+        highlighted_name="$name"
+        highlighted_alias="$alias"
+
+        if name_path=$(_internal_fuzzy_match_path "$cmd_name" "$name"); then
+            highlighted_name=$(_internal_fuzzy_highlight_path "$name" "$name_path")
+        elif [[ -n "$alias" ]] && alias_path=$(_internal_fuzzy_match_path "$cmd_name" "$alias"); then
+            highlighted_alias=$(_internal_fuzzy_highlight_path "$alias" "$alias_path")
+        fi
+
+        display_name="$highlighted_name"
+        if [[ -n "$alias" ]]; then
+            display_name="$display_name ($highlighted_alias)"
         fi
         printf "  %s - %s\n" "$display_name" "${CMD_COMMENT_BY_NAME[$name]}"
-    done | _internal_fuzzy_highlight "$cmd_name"
+    done
 }
 
 _run_handler_func() {
