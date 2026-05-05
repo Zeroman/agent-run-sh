@@ -674,6 +674,15 @@ if $is_mac;then
     OPEN=open
 fi
 
+# --- Path Routes ---
+# Route path-like commands before fuzzy matching.
+add_path_route "tests/" run_pytest
+
+run_pytest() {
+    echo "run_pytest $@"
+    # pytest "$@"
+}
+
 # --- Prefix Handlers ---
 # A handler receives commands that share one prefix:
 # - `run_test_handler` handles `test_*`
@@ -693,15 +702,6 @@ _run_fix_handler() { # Handles commands starting with the 'fix_' prefix.
 
 run_dc_handler() { # Handles commands starting with the 'dc_' prefix.
     docker $@
-}
-
-# --- Path Routes ---
-# Route path-like commands before fuzzy matching.
-add_path_route "tests/" run_pytest
-
-run_pytest() {
-    echo "run_pytest $@"
-    # pytest "$@"
 }
 
 # --- User-defined Commands ---
@@ -745,6 +745,9 @@ cmd_gen() { # Generate a fresh run.sh template in the current directory.
 cmd_update() { # up -> Update run.sh internals before OS-specific setup.
     local target="${PWD}/run.sh"
     local marker="# --- OS-specific setup ---"
+    local path_routes_marker="# --- Path Routes ---"
+    local prefix_handlers_marker="# --- Prefix Handlers ---"
+    local insert_path_routes="no"
     local tmp
 
     if [[ ! -f "$target" ]]; then
@@ -762,9 +765,31 @@ cmd_update() { # up -> Update run.sh internals before OS-specific setup.
         return 1
     fi
 
+    if ! awk -v marker="$path_routes_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$cur_path"; then
+        echo "Marker not found in source: $path_routes_marker" >&2
+        return 1
+    fi
+
+    if ! awk -v marker="$prefix_handlers_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$cur_path"; then
+        echo "Marker not found in source: $prefix_handlers_marker" >&2
+        return 1
+    fi
+
+    if ! awk -v marker="$path_routes_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
+        insert_path_routes="yes"
+        if ! awk -v marker="$prefix_handlers_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
+            echo "Marker not found in target: $prefix_handlers_marker" >&2
+            return 1
+        fi
+    fi
+
     tmp="$(mktemp "${target}.tmp.XXXXXX")" || return 1
 
-    awk -v marker="$marker" '
+    awk \
+        -v marker="$marker" \
+        -v path_routes_marker="$path_routes_marker" \
+        -v prefix_handlers_marker="$prefix_handlers_marker" \
+        -v insert_path_routes="$insert_path_routes" '
         FNR == NR {
             if ($0 == marker) {
                 source_done = 1
@@ -772,6 +797,17 @@ cmd_update() { # up -> Update run.sh internals before OS-specific setup.
             if (!source_done) {
                 source_prefix = source_prefix $0 ORS
             }
+
+            if ($0 == path_routes_marker) {
+                in_source_path_routes = 1
+            }
+            if (in_source_path_routes && $0 == prefix_handlers_marker) {
+                in_source_path_routes = 0
+            }
+            if (in_source_path_routes) {
+                source_path_routes = source_path_routes $0 ORS
+            }
+
             next
         }
         !target_done {
@@ -779,6 +815,9 @@ cmd_update() { # up -> Update run.sh internals before OS-specific setup.
                 printf "%s", source_prefix
                 target_done = 1
             }
+        }
+        target_done && insert_path_routes == "yes" && $0 == prefix_handlers_marker {
+            printf "%s", source_path_routes
         }
         target_done {
             print
