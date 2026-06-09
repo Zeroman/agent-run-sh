@@ -481,6 +481,10 @@ _internal_has_function() {
     [[ "$(type -t "$1" 2>/dev/null)" == "function" ]]
 }
 
+_internal_is_valid_default_arg_name() {
+    [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]
+}
+
 _internal_run_cmd_by_name() {
     local cmd_name="$1"
     local need_wait="$2"
@@ -674,6 +678,87 @@ run_main() {
     done
     cmd_param=("${filtered_params[@]}")
 
+    _internal_load_scan_data || return $?
+
+    local -a default_arg_names=()
+    local -a default_arg_values=()
+    local -a filtered_cmd_params=()
+    local arg raw_name default_arg_name default_arg_value default_arg_i handler_name handler_prefix
+    while ((${#cmd_param[@]} > 0)); do
+        arg="${cmd_param[0]}"
+        cmd_param=("${cmd_param[@]:1}")
+
+        if [[ "$arg" == "--" ]]; then
+            filtered_cmd_params+=("${cmd_param[@]}")
+            break
+        fi
+
+        if [[ "$arg" != --* ]]; then
+            filtered_cmd_params+=("$arg")
+            continue
+        fi
+
+        if [[ "$arg" == --no-* && "$arg" != *=* ]]; then
+            raw_name="${arg#--no-}"
+            default_arg_name="${raw_name//-/_}"
+            default_arg_value="false"
+        elif [[ "$arg" == --*=* ]]; then
+            raw_name="${arg%%=*}"
+            raw_name="${raw_name#--}"
+            default_arg_name="${raw_name//-/_}"
+            default_arg_value="${arg#*=}"
+        elif [[ "$arg" == --?* ]]; then
+            raw_name="${arg#--}"
+            default_arg_name="${raw_name//-/_}"
+            if ! _internal_is_valid_default_arg_name "$default_arg_name"; then
+                echo "Error: invalid default arg name: --${raw_name}" >&2
+                return 1
+            fi
+            if ((${#cmd_param[@]} > 0)) && [[ "${cmd_param[0]}" != --* ]]; then
+                default_arg_value="${cmd_param[0]}"
+                cmd_param=("${cmd_param[@]:1}")
+            else
+                default_arg_value="true"
+            fi
+        else
+            echo "Error: invalid default arg name: ${arg}" >&2
+            return 1
+        fi
+
+        if ! _internal_is_valid_default_arg_name "$default_arg_name"; then
+            echo "Error: invalid default arg name: --${raw_name}" >&2
+            return 1
+        fi
+        if [[ "$default_arg_name" == cmd_* ]]; then
+            echo "Error: default arg name is reserved: --${raw_name}" >&2
+            return 1
+        fi
+        for handler_name in "${HANDLER_NAMES[@]}"; do
+            handler_prefix="${handler_name%\*}"
+            handler_prefix="${handler_prefix%_}"
+            if [[ -n "$handler_prefix" && ( "$default_arg_name" == "$handler_prefix" || "$default_arg_name" == "${handler_prefix}_"* ) ]]; then
+                echo "Error: default arg name uses handler prefix '${handler_prefix}': --${raw_name}" >&2
+                return 1
+            fi
+        done
+
+        echo "set: ${default_arg_name} = ${default_arg_value}" >&2
+        default_arg_names+=("$default_arg_name")
+        default_arg_values+=("$default_arg_value")
+    done
+    cmd_param=("${filtered_cmd_params[@]}")
+
+    for ((default_arg_i = 0; default_arg_i < ${#default_arg_names[@]}; default_arg_i++)); do
+        default_arg_name="${default_arg_names[default_arg_i]}"
+        default_arg_value="${default_arg_values[default_arg_i]}"
+        local "$default_arg_name=$default_arg_value"
+    done
+
+    if ((${#cmd_param[@]} == 0)); then
+        cmd_help
+        return
+    fi
+
     local cmd_name="${cmd_param[0]}"
     # Remove cmd_ prefix if present
     if [[ "$cmd_name" == cmd_* ]]; then
@@ -689,8 +774,7 @@ run_main() {
     if ((${#cmd_param[@]} > 1)); then
         cmd_args=("${cmd_param[@]:1}")
     fi
-
-    _internal_load_scan_data || return $?
+    set -- "$cmd_name" "${cmd_args[@]}"
 
     # 1. Exact match for cmd_*
     local _cmd
@@ -937,7 +1021,7 @@ cmd_update() { # up -> Update run.sh internals before OS-specific setup.
     echo "Updated: $target"
 }
 
-cmd_test_1() { # a1 -> test 1
+cmd_test_1() { # test 1
     echo "cmd_test_1"
 }
 
@@ -958,14 +1042,10 @@ cmd_test_4()
     echo 'cmd_test_4'
 }
 
-cmd_test_5()
-{
-    echo 'cmd_test_5'
-}
-
 cmd_pref_aa_bb() {
     echo ''
 }
+
 cmd_pref_aa_cc() {
     echo ''
 }
