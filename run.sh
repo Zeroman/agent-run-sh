@@ -751,8 +751,10 @@ run_main() {
     for ((default_arg_i = 0; default_arg_i < ${#default_arg_names[@]}; default_arg_i++)); do
         default_arg_name="${default_arg_names[default_arg_i]}"
         default_arg_value="${default_arg_values[default_arg_i]}"
-        local "$default_arg_name=$default_arg_value"
+        printf -v "$default_arg_name" '%s' "$default_arg_value"
     done
+
+    _internal_init_default_params
 
     if ((${#cmd_param[@]} == 0)); then
         cmd_help
@@ -893,6 +895,15 @@ run_dc_handler() { # Handles commands starting with the 'dc_' prefix.
     docker $@
 }
 
+# --- User Default Params ---
+# Initialize shared params here so cmd_* functions can use them directly.
+# CLI values like `--target foo` are assigned before this runs and therefore
+# override these defaults.
+_internal_init_default_params() {
+    : "${target:=demo}"
+    : "${target_dir:=${cur_workdir}/${target}}"
+}
+
 # --- User-defined Commands ---
 # Add new commands as `cmd_<name>()`.
 # Put a nearby comment in one of the supported formats if you want `help` to
@@ -1022,7 +1033,8 @@ cmd_update() { # up -> Update run.sh internals before OS-specific setup.
 }
 
 cmd_test_1() { # test 1
-    echo "cmd_test_1"
+    printf 'target=%s\n' "$target"
+    printf 'target_dir=%s\n' "$target_dir"
 }
 
 cmd_test_2()  # a2 -> test 2
