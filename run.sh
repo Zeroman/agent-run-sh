@@ -42,8 +42,9 @@
 # - Route prefixes must end with `/`.
 # - A path route function receives the full matched path as `$1`, followed by
 #   remaining command arguments.
-# - Path routes bypass launcher --flag default-arg parsing; all arguments
-#   (including --flags) are forwarded verbatim to the route function.
+# - Path routes bypass launcher --flag default-arg parsing for arguments
+#   after the path token; leading --flags before the path token are still
+#   parsed as launcher defaults.
 #
 # Fuzzy match rules:
 # - command names are split on `_`
@@ -663,7 +664,8 @@ _internal_run_path_route() {
 
 run_main() {
     # Dispatch flow:
-    # 0. path route (matched up front; forwards remaining args verbatim)
+    # 0. path route (leading --flags parsed as defaults; path token and
+    #    everything after it forwarded verbatim to route function)
     # 1. exact command / alias
     # 2. exact handler prefix
     # 3. path route (fallback for path tokens that slip past step 0)
@@ -692,18 +694,55 @@ run_main() {
 
     _internal_load_scan_data || return $?
 
-    # Path routes (e.g. "tests/...") are matched before default-arg parsing and
-    # forward every remaining argument verbatim, including --flags, so the route
-    # target receives them unchanged. This means path-routed functions do NOT
-    # participate in launcher --flag defaults (e.g. --target); they are
-    # responsible for their own argument handling. This is intentional: path
-    # routes typically delegate to external tools (pytest, etc.) whose flags
-    # would otherwise be consumed by the launcher.
-    if ((${#cmd_param[@]} > 0)) && _internal_find_path_route_func "${cmd_param[0]}" >/dev/null 2>&1; then
-        _internal_init_default_params
-        _internal_run_path_route "${cmd_param[0]}" "${cmd_param[@]:1}"
-        return $?
-    fi
+    # Path routes: parse leading --flags as launcher defaults, then once we hit
+    # the path token (contains '/'), forward it and everything after it verbatim
+    # to the route function. Flags after the path token belong to the external
+    # tool and are NOT consumed by the launcher.
+    local -a _pre_route_default_names=()
+    local -a _pre_route_default_values=()
+    local _pr_arg _pr_raw _pr_name _pr_value
+    local -a _remaining_for_route=("${cmd_param[@]}")
+    while ((${#_remaining_for_route[@]} > 0)); do
+        _pr_arg="${_remaining_for_route[0]}"
+
+        # Non-flag token: check for path route
+        if [[ "$_pr_arg" != --* ]]; then
+            if _internal_find_path_route_func "$_pr_arg" >/dev/null 2>&1; then
+                # Apply collected defaults
+                local _pr_i
+                for ((_pr_i = 0; _pr_i < ${#_pre_route_default_names[@]}; _pr_i++)); do
+                    printf -v "${_pre_route_default_names[_pr_i]}" '%s' "${_pre_route_default_values[_pr_i]}"
+                done
+                _internal_init_default_params
+                _internal_run_path_route "$_pr_arg" "${_remaining_for_route[@]:1}"
+                return $?
+            fi
+            break
+        fi
+
+        # Consume leading --flags the same way run_main does
+        _remaining_for_route=("${_remaining_for_route[@]:1}")
+        if [[ "$_pr_arg" == "--" ]]; then
+            break
+        fi
+        if [[ "$_pr_arg" == --no-* && "$_pr_arg" != *=* ]]; then
+            _pr_raw="${_pr_arg#--no-}"; _pr_name="${_pr_raw//-/_}"; _pr_value="false"
+        elif [[ "$_pr_arg" == --*=* ]]; then
+            _pr_raw="${_pr_arg%%=*}"; _pr_raw="${_pr_raw#--}"; _pr_name="${_pr_raw//-/_}"; _pr_value="${_pr_arg#*=}"
+        elif [[ "$_pr_arg" == --?* ]]; then
+            _pr_raw="${_pr_arg#--}"; _pr_name="${_pr_raw//-/_}"
+            if ((${#_remaining_for_route[@]} > 0)) && [[ "${_remaining_for_route[0]}" != --* ]]; then
+                _pr_value="${_remaining_for_route[0]}"
+                _remaining_for_route=("${_remaining_for_route[@]:1}")
+            else
+                _pr_value="true"
+            fi
+        else
+            break
+        fi
+        _pre_route_default_names+=("$_pr_name")
+        _pre_route_default_values+=("$_pr_value")
+    done
 
     local -a default_arg_names=()
     local -a default_arg_values=()

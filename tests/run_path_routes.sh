@@ -24,7 +24,7 @@ if ! type -t add_path_route >/dev/null 2>&1; then
 fi
 
 run_pytest() {
-    printf 'pytest path=%s args=%s\n' "$1" "${*:2}"
+    printf 'pytest path=%s args=%s target=%s\n' "$1" "${*:2}" "${target:-}"
 }
 
 run_e2e() {
@@ -37,7 +37,7 @@ add_path_route "tests/e2e/" run_e2e
 failed=0
 
 actual="$(run_main tests/cc -k smoke)"
-expected="pytest path=tests/cc args=-k smoke"
+expected="pytest path=tests/cc args=-k smoke target=demo"
 if [[ "$actual" == "$expected" ]]; then
     echo "PASS path route forwards full path and args"
 else
@@ -61,14 +61,23 @@ else
     echo "PASS path route rejects prefix without trailing slash"
 fi
 
-# Path routes bypass launcher default-arg parsing: --target should be forwarded
-# verbatim, not consumed as a launcher default.
+# Path routes bypass launcher default-arg parsing for args AFTER the path token,
+# but leading --flags before the path token are still parsed as launcher defaults.
 actual="$(run_main tests/demo --target prod)"
-expected="pytest path=tests/demo args=--target prod"
+expected="pytest path=tests/demo args=--target prod target=demo"
 if [[ "$actual" == "$expected" ]]; then
-    echo "PASS path route forwards --flags verbatim (bypasses default-arg parsing)"
+    echo "PASS path route forwards trailing --flags verbatim"
 else
-    echo "FAIL path route forwards --flags verbatim: got '$actual'" >&2
+    echo "FAIL path route forwards trailing --flags verbatim: got '$actual'" >&2
+    failed=1
+fi
+
+actual="$(run_main --target prod tests/demo --headed)"
+expected="pytest path=tests/demo args=--headed target=prod"
+if [[ "$actual" == "$expected" ]]; then
+    echo "PASS path route parses leading --flags as launcher defaults"
+else
+    echo "FAIL path route parses leading --flags as launcher defaults: got '$actual'" >&2
     failed=1
 fi
 
