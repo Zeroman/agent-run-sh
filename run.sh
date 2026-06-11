@@ -994,7 +994,10 @@ cmd_update() { # up -> Update run.sh internals before OS-specific setup.
     local marker="# --- OS-specific setup ---"
     local path_routes_marker="# --- Path Routes ---"
     local prefix_handlers_marker="# --- Prefix Handlers ---"
+    local user_default_params_marker="# --- User Default Params ---"
+    local user_defined_commands_marker="# --- User-defined Commands ---"
     local insert_path_routes="no"
+    local insert_user_default_params="no"
     local tmp
 
     if [[ ! -f "$target" ]]; then
@@ -1022,10 +1025,28 @@ cmd_update() { # up -> Update run.sh internals before OS-specific setup.
         return 1
     fi
 
+    if ! awk -v marker="$user_default_params_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$cur_path"; then
+        echo "Marker not found in source: $user_default_params_marker" >&2
+        return 1
+    fi
+
+    if ! awk -v marker="$user_defined_commands_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$cur_path"; then
+        echo "Marker not found in source: $user_defined_commands_marker" >&2
+        return 1
+    fi
+
     if ! awk -v marker="$path_routes_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
         insert_path_routes="yes"
         if ! awk -v marker="$prefix_handlers_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
             echo "Marker not found in target: $prefix_handlers_marker" >&2
+            return 1
+        fi
+    fi
+
+    if ! awk -v marker="$user_default_params_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
+        insert_user_default_params="yes"
+        if ! awk -v marker="$user_defined_commands_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
+            echo "Marker not found in target: $user_defined_commands_marker" >&2
             return 1
         fi
     fi
@@ -1036,7 +1057,10 @@ cmd_update() { # up -> Update run.sh internals before OS-specific setup.
         -v marker="$marker" \
         -v path_routes_marker="$path_routes_marker" \
         -v prefix_handlers_marker="$prefix_handlers_marker" \
-        -v insert_path_routes="$insert_path_routes" '
+        -v user_default_params_marker="$user_default_params_marker" \
+        -v user_defined_commands_marker="$user_defined_commands_marker" \
+        -v insert_path_routes="$insert_path_routes" \
+        -v insert_user_default_params="$insert_user_default_params" '
         FNR == NR {
             if ($0 == marker) {
                 source_done = 1
@@ -1055,6 +1079,16 @@ cmd_update() { # up -> Update run.sh internals before OS-specific setup.
                 source_path_routes = source_path_routes $0 ORS
             }
 
+            if ($0 == user_default_params_marker) {
+                in_source_user_default_params = 1
+            }
+            if (in_source_user_default_params && $0 == user_defined_commands_marker) {
+                in_source_user_default_params = 0
+            }
+            if (in_source_user_default_params) {
+                source_user_default_params = source_user_default_params $0 ORS
+            }
+
             next
         }
         !target_done {
@@ -1065,6 +1099,9 @@ cmd_update() { # up -> Update run.sh internals before OS-specific setup.
         }
         target_done && insert_path_routes == "yes" && $0 == prefix_handlers_marker {
             printf "%s", source_path_routes
+        }
+        target_done && insert_user_default_params == "yes" && $0 == user_defined_commands_marker {
+            printf "%s", source_user_default_params
         }
         target_done {
             print
