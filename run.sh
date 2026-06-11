@@ -42,6 +42,8 @@
 # - Route prefixes must end with `/`.
 # - A path route function receives the full matched path as `$1`, followed by
 #   remaining command arguments.
+# - Path routes bypass launcher --flag default-arg parsing; all arguments
+#   (including --flags) are forwarded verbatim to the route function.
 #
 # Fuzzy match rules:
 # - command names are split on `_`
@@ -692,9 +694,11 @@ run_main() {
 
     # Path routes (e.g. "tests/...") are matched before default-arg parsing and
     # forward every remaining argument verbatim, including --flags, so the route
-    # target receives them unchanged. A path token always contains '/' and can
-    # never collide with a command name or handler prefix, so this does not
-    # change dispatch precedence for non-path inputs.
+    # target receives them unchanged. This means path-routed functions do NOT
+    # participate in launcher --flag defaults (e.g. --target); they are
+    # responsible for their own argument handling. This is intentional: path
+    # routes typically delegate to external tools (pytest, etc.) whose flags
+    # would otherwise be consumed by the launcher.
     if ((${#cmd_param[@]} > 0)) && _internal_find_path_route_func "${cmd_param[0]}" >/dev/null 2>&1; then
         _internal_init_default_params
         _internal_run_path_route "${cmd_param[0]}" "${cmd_param[@]:1}"

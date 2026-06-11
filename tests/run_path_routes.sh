@@ -61,6 +61,17 @@ else
     echo "PASS path route rejects prefix without trailing slash"
 fi
 
+# Path routes bypass launcher default-arg parsing: --target should be forwarded
+# verbatim, not consumed as a launcher default.
+actual="$(run_main tests/demo --target prod)"
+expected="pytest path=tests/demo args=--target prod"
+if [[ "$actual" == "$expected" ]]; then
+    echo "PASS path route forwards --flags verbatim (bypasses default-arg parsing)"
+else
+    echo "FAIL path route forwards --flags verbatim: got '$actual'" >&2
+    failed=1
+fi
+
 if [[ $failed -ne 0 ]]; then
     exit 1
 fi
