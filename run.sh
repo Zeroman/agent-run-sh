@@ -299,11 +299,7 @@ _internal_load_scan_data() {
         else
             cmd_name_seen["$name"]=1
         fi
-    done <<< "$cmd_data"
-
-    while IFS="$RUN_SH_FIELD_SEP" read -r name alias _
-    do
-        [[ -z "$name" || -z "$alias" ]] && continue
+        [[ -z "$alias" ]] && continue
         if [[ -n "${cmd_name_seen[$alias]:-}" ]]; then
             echo "Error: alias '$alias' for cmd_$name conflicts with command name cmd_$alias." >&2
             has_conflict=1
@@ -668,9 +664,8 @@ run_main() {
     #    everything after it forwarded verbatim to route function)
     # 1. exact command / alias
     # 2. exact handler prefix
-    # 3. path route (fallback for path tokens that slip past step 0)
-    # 4. fuzzy command match
-    # 5. raw handler fallback
+    # 3. fuzzy command match
+    # 4. raw handler fallback
     # If no arguments, show help
     if (($# == 0)); then
         cmd_help
@@ -842,7 +837,7 @@ run_main() {
 
     # 1. Exact match for cmd_*
     local _cmd
-    _cmd=$(find_exact_cmd "$cmd_name" "$CMD_DATA")
+    _cmd=$(find_exact_cmd "$cmd_name")
     local exit_code=$?
     if [[ $exit_code -eq 0 && -n "$_cmd" ]]; then
         _internal_run_cmd_by_name "$_cmd" "$need_wait" "${cmd_args[@]}"
@@ -864,18 +859,8 @@ run_main() {
         return $?
     fi
 
-    # 3. Path route match
-    if _internal_run_path_route "$cmd_name" "${cmd_args[@]}"; then
-        return $?
-    else
-        exit_code=$?
-        if [[ $exit_code -ne 2 ]]; then
-            return $exit_code
-        fi
-    fi
-
     # 4. Fuzzy match for cmd_*
-    _cmd=$(find_fuzzy_cmd "$cmd_name" "$CMD_DATA")
+    _cmd=$(find_fuzzy_cmd "$cmd_name")
     exit_code=$?
     if [[ $exit_code -eq 0 && -n "$_cmd" ]]; then
         _internal_run_cmd_by_name "$_cmd" "$need_wait" "${cmd_args[@]}"
