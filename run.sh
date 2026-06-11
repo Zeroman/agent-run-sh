@@ -90,6 +90,7 @@ declare -A CMD_ALIAS_BY_NAME=()
 declare -A CMD_COMMENT_BY_NAME=()
 declare -A HANDLER_EXISTS=()
 declare -A HANDLER_COMMENT_BY_NAME=()
+declare -a HANDLER_PREFIXES=()
 declare -a RUN_PATH_ROUTE_PREFIXES=()
 declare -a RUN_PATH_ROUTE_FUNCS=()
 
@@ -254,19 +255,8 @@ _internal_scan_script_index() {
     ' "$cur_path"
 }
 
-_internal_extract_scan_data() {
-    local type="$1"
-    local scan_data="$2"
-
-    awk -F "$RUN_SH_FIELD_SEP" -v sep="$RUN_SH_FIELD_SEP" -v type="$type" '
-        $1 == type {
-            print $2 sep $3 sep $4
-        }
-    ' <<< "$scan_data"
-}
-
 _internal_load_scan_data() {
-    local name alias comment prefix scan_data cmd_data handler_data
+    local name alias comment prefix scan_data cmd_data handler_data entry_type
     local has_conflict=0
     local -A cmd_name_seen=()
     local -A alias_seen=()
@@ -276,8 +266,26 @@ _internal_load_scan_data() {
     fi
 
     scan_data=$(_internal_scan_script_index)
-    cmd_data=$(_internal_extract_scan_data "cmd" "$scan_data")
-    handler_data=$(_internal_extract_scan_data "handler" "$scan_data")
+
+    # Split the single source scan into cmd/handler buckets in pure bash to
+    # avoid spawning extra awk processes. Each scan line is:
+    #   type<sep>name<sep>alias<sep>comment
+    cmd_data=""
+    handler_data=""
+    while IFS="$RUN_SH_FIELD_SEP" read -r entry_type name alias comment
+    do
+        [[ -z "$entry_type" ]] && continue
+        case "$entry_type" in
+            cmd)
+                cmd_data+="${name}${RUN_SH_FIELD_SEP}${alias}${RUN_SH_FIELD_SEP}${comment}"$'\n'
+                ;;
+            handler)
+                handler_data+="${name}${RUN_SH_FIELD_SEP}${alias}${RUN_SH_FIELD_SEP}${comment}"$'\n'
+                ;;
+        esac
+    done <<< "$scan_data"
+    cmd_data="${cmd_data%$'\n'}"
+    handler_data="${handler_data%$'\n'}"
 
     while IFS="$RUN_SH_FIELD_SEP" read -r name alias _
     do
@@ -320,6 +328,7 @@ _internal_load_scan_data() {
     CMD_COMMENT_BY_NAME=()
     HANDLER_EXISTS=()
     HANDLER_COMMENT_BY_NAME=()
+    HANDLER_PREFIXES=()
 
     while IFS="$RUN_SH_FIELD_SEP" read -r name alias comment
     do
@@ -340,7 +349,10 @@ _internal_load_scan_data() {
         HANDLER_COMMENT_BY_NAME["$name"]="$comment"
         prefix="${name%\*}"
         prefix="${prefix%_}"
-        [[ -n "$prefix" ]] && HANDLER_EXISTS["$prefix"]=1
+        if [[ -n "$prefix" ]]; then
+            HANDLER_EXISTS["$prefix"]=1
+            HANDLER_PREFIXES+=("$prefix")
+        fi
     done <<< "$HANDLER_DATA"
 }
 
@@ -428,15 +440,11 @@ find_exact_cmd() {
 
 _internal_find_handler_prefix() {
     local cmd_name="$1"
-    local name prefix
+    local prefix
     local best_prefix=""
 
     _internal_load_scan_data || return 1
-    for name in "${HANDLER_NAMES[@]}"; do
-        prefix="${name%\*}"
-        prefix="${prefix%_}"
-        [[ -z "$prefix" ]] && continue
-
+    for prefix in "${HANDLER_PREFIXES[@]}"; do
         if [[ "$cmd_name" == "$prefix" || "$cmd_name" == "${prefix}_"* ]]; then
             if (( ${#prefix} > ${#best_prefix} )); then
                 best_prefix="$prefix"
@@ -550,13 +558,14 @@ _internal_format_help() {
 
 _internal_show_output() {
     local output="$1"
-    local line_count=0
+    local line_count
     local terminal_lines
 
-    while IFS= read -r _
-    do
-        ((line_count++))
-    done <<< "$output"
+    if [[ -z "$output" ]]; then
+        line_count=0
+    else
+        line_count=$(grep -c '' <<< "$output")
+    fi
 
     if terminal_lines=$(stty size 2>/dev/null); then
         terminal_lines="${terminal_lines%% *}"
@@ -652,9 +661,10 @@ _internal_run_path_route() {
 
 run_main() {
     # Dispatch flow:
+    # 0. path route (matched up front; forwards remaining args verbatim)
     # 1. exact command / alias
     # 2. exact handler prefix
-    # 3. path route
+    # 3. path route (fallback for path tokens that slip past step 0)
     # 4. fuzzy command match
     # 5. raw handler fallback
     # If no arguments, show help
@@ -680,10 +690,21 @@ run_main() {
 
     _internal_load_scan_data || return $?
 
+    # Path routes (e.g. "tests/...") are matched before default-arg parsing and
+    # forward every remaining argument verbatim, including --flags, so the route
+    # target receives them unchanged. A path token always contains '/' and can
+    # never collide with a command name or handler prefix, so this does not
+    # change dispatch precedence for non-path inputs.
+    if ((${#cmd_param[@]} > 0)) && _internal_find_path_route_func "${cmd_param[0]}" >/dev/null 2>&1; then
+        _internal_init_default_params
+        _internal_run_path_route "${cmd_param[0]}" "${cmd_param[@]:1}"
+        return $?
+    fi
+
     local -a default_arg_names=()
     local -a default_arg_values=()
     local -a filtered_cmd_params=()
-    local arg raw_name default_arg_name default_arg_value default_arg_i handler_name handler_prefix
+    local arg raw_name default_arg_name default_arg_value default_arg_i handler_prefix
     while ((${#cmd_param[@]} > 0)); do
         arg="${cmd_param[0]}"
         cmd_param=("${cmd_param[@]:1}")
@@ -733,10 +754,8 @@ run_main() {
             echo "Error: default arg name is reserved: --${raw_name}" >&2
             return 1
         fi
-        for handler_name in "${HANDLER_NAMES[@]}"; do
-            handler_prefix="${handler_name%\*}"
-            handler_prefix="${handler_prefix%_}"
-            if [[ -n "$handler_prefix" && ( "$default_arg_name" == "$handler_prefix" || "$default_arg_name" == "${handler_prefix}_"* ) ]]; then
+        for handler_prefix in "${HANDLER_PREFIXES[@]}"; do
+            if [[ "$default_arg_name" == "$handler_prefix" || "$default_arg_name" == "${handler_prefix}_"* ]]; then
                 echo "Error: default arg name uses handler prefix '${handler_prefix}': --${raw_name}" >&2
                 return 1
             fi
@@ -880,19 +899,19 @@ run_pytest() {
 # - `./run.sh test_demo` calls `run_test_handler demo`
 # - `./run.sh test` calls `run_test_handler` with the remaining args
 run_cmd_handler() { # Handles commands starting with the 'cmd_' prefix.
-    echo $@
+    echo "$@"
 }
 
 run_test_handler() { # Handles commands starting with the 'test_' prefix.
-    echo $@
+    echo "$@"
 }
 
 _run_fix_handler() { # Handles commands starting with the 'fix_' prefix.
-    echo $@
+    echo "$@"
 }
 
 run_dc_handler() { # Handles commands starting with the 'dc_' prefix.
-    docker $@
+    docker "$@"
 }
 
 # --- User Default Params ---
