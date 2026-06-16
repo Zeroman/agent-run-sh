@@ -991,63 +991,84 @@ cmd_gen() { # Generate a fresh run.sh template in the current directory.
 
 cmd_update() { # up -> Update run.sh internals before OS-specific setup.
     local target="${PWD}/run.sh"
-    local marker="# --- OS-specific setup ---"
+    local os_marker="# --- OS-specific setup ---"
     local path_routes_marker="# --- Path Routes ---"
     local prefix_handlers_marker="# --- Prefix Handlers ---"
     local user_default_params_marker="# --- User Default Params ---"
     local user_defined_commands_marker="# --- User-defined Commands ---"
+    # Structural markers in source order. The first one present in the target
+    # is used as the splice boundary; everything before it in target is
+    # replaced with everything before it in source, and everything from it
+    # onward in target is preserved.
+    local marker_chain=(
+        "$os_marker"
+        "$path_routes_marker"
+        "$prefix_handlers_marker"
+        "$user_default_params_marker"
+        "$user_defined_commands_marker"
+    )
+    local marker
+    local boundary_idx=-1
     local insert_path_routes="no"
     local insert_user_default_params="no"
-    local tmp
+    local tmp m i
 
     if [[ ! -f "$target" ]]; then
         echo "run.sh not found: $target" >&2
         return 1
     fi
 
-    if ! awk -v marker="$marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$cur_path"; then
-        echo "Marker not found in source: $marker" >&2
-        return 1
-    fi
-
-    if ! awk -v marker="$marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
-        echo "Marker not found in target: $marker" >&2
-        return 1
-    fi
-
-    if ! awk -v marker="$path_routes_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$cur_path"; then
-        echo "Marker not found in source: $path_routes_marker" >&2
-        return 1
-    fi
-
-    if ! awk -v marker="$prefix_handlers_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$cur_path"; then
-        echo "Marker not found in source: $prefix_handlers_marker" >&2
-        return 1
-    fi
-
-    if ! awk -v marker="$user_default_params_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$cur_path"; then
-        echo "Marker not found in source: $user_default_params_marker" >&2
-        return 1
-    fi
-
-    if ! awk -v marker="$user_defined_commands_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$cur_path"; then
-        echo "Marker not found in source: $user_defined_commands_marker" >&2
-        return 1
-    fi
-
-    if ! awk -v marker="$path_routes_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
-        insert_path_routes="yes"
-        if ! awk -v marker="$prefix_handlers_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
-            echo "Marker not found in target: $prefix_handlers_marker" >&2
+    # Source must contain every structural marker.
+    for m in "${marker_chain[@]}"; do
+        if ! awk -v marker="$m" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$cur_path"; then
+            echo "Marker not found in source: $m" >&2
             return 1
+        fi
+    done
+
+    # Pick the earliest structural marker that exists in target as the splice
+    # boundary. Falling back through the chain lets us upgrade legacy run.sh
+    # files that predate later markers (e.g. missing # --- OS-specific setup ---).
+    for i in "${!marker_chain[@]}"; do
+        m="${marker_chain[$i]}"
+        if awk -v marker="$m" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
+            marker="$m"
+            boundary_idx=$i
+            break
+        fi
+    done
+
+    if (( boundary_idx < 0 )); then
+        echo "Marker not found in target: $os_marker" >&2
+        echo "(also tried: $path_routes_marker, $prefix_handlers_marker, $user_default_params_marker, $user_defined_commands_marker)" >&2
+        return 1
+    fi
+
+    if (( boundary_idx > 0 )); then
+        echo "Notice: target missing '$os_marker'; using '$marker' as splice boundary." >&2
+    fi
+
+    # Path Routes lives at chain index 1; only need to insert it if the
+    # boundary is before it AND target lacks it.
+    if (( boundary_idx < 1 )); then
+        if ! awk -v marker="$path_routes_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
+            insert_path_routes="yes"
+            if ! awk -v marker="$prefix_handlers_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
+                echo "Marker not found in target: $prefix_handlers_marker" >&2
+                return 1
+            fi
         fi
     fi
 
-    if ! awk -v marker="$user_default_params_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
-        insert_user_default_params="yes"
-        if ! awk -v marker="$user_defined_commands_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
-            echo "Marker not found in target: $user_defined_commands_marker" >&2
-            return 1
+    # User Default Params lives at chain index 3; only need to insert it if
+    # the boundary is before it AND target lacks it.
+    if (( boundary_idx < 3 )); then
+        if ! awk -v marker="$user_default_params_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
+            insert_user_default_params="yes"
+            if ! awk -v marker="$user_defined_commands_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
+                echo "Marker not found in target: $user_defined_commands_marker" >&2
+                return 1
+            fi
         fi
     fi
 
