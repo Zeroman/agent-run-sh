@@ -33,6 +33,14 @@
 # 4. fuzzy command match
 # 5. raw handler fallback
 #
+# Symlink dispatch:
+# - If the script is invoked through a symlink whose name differs from the real
+#   file name (e.g., `ln -s run.sh grok` then `./grok arg`), the symlink name
+#   is automatically prepended as the command: `grok arg` runs as
+#   `./run.sh grok arg`.
+# - This lets you create short aliases: `ln -s run.sh gp` lets you run
+#   `cmd_gp` via `./gp` instead of `./run.sh gp`.
+#
 # Handler argument rules:
 # - `./run.sh test_demo a b` calls `run_test_handler demo a b`.
 # - `./run.sh test a b` calls `run_test_handler a b`.
@@ -120,6 +128,22 @@ trim() {
     var="${var#${var%%[![:space:]]*}}" # remove leading whitespace
     var="${var%${var##*[![:space:]]}}" # remove trailing whitespace
     echo -n "$var"
+}
+
+_internal_resolve_real_path() {
+    # Follow symlink chains to return the canonical path of the file.
+    local file="$1"
+    local dir link
+    while [[ -L "$file" ]]; do
+        dir="$(cd "$(dirname "$file")" && pwd -P)"
+        link="$(readlink "$file")"
+        if [[ "$link" == /* ]]; then
+            file="$link"
+        else
+            file="$dir/$link"
+        fi
+    done
+    printf '%s\n' "$file"
 }
 
 select_yes_or_no() {
@@ -1173,4 +1197,12 @@ cmd_doc()
 }
 
 # --- Script Entrypoint ---
-run_main "$@"
+# Symlink dispatch: if the script is invoked via a symlink whose name differs
+# from the real file name (e.g., `grok` → `run.sh`), prepend the symlink name
+# as the command so that `grok arg` behaves as `./run.sh grok arg`.
+_real_name="$(basename "$(_internal_resolve_real_path "$cur_path")")"
+if [[ "$cur_filename" != "$_real_name" ]]; then
+    run_main "$cur_filename" "$@"
+else
+    run_main "$@"
+fi
