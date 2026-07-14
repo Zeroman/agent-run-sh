@@ -1023,6 +1023,7 @@ cmd_update() { # up -> Update run.sh internals before OS-specific setup.
     local prefix_handlers_marker="# --- Prefix Handlers ---"
     local user_default_params_marker="# --- User Default Params ---"
     local user_defined_commands_marker="# --- User-defined Commands ---"
+    local entrypoint_marker="# --- Script Entrypoint ---"
     # Structural markers in source order. The first one present in the target
     # is used as the splice boundary; everything before it in target is
     # replaced with everything before it in source, and everything from it
@@ -1052,6 +1053,13 @@ cmd_update() { # up -> Update run.sh internals before OS-specific setup.
             return 1
         fi
     done
+
+    # Source must also contain the entrypoint marker (it lives after the
+    # splice boundary and is updated separately).
+    if ! awk -v marker="$entrypoint_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$cur_path"; then
+        echo "Marker not found in source: $entrypoint_marker" >&2
+        return 1
+    fi
 
     # Pick the earliest structural marker that exists in target as the splice
     # boundary. Falling back through the chain lets us upgrade legacy run.sh
@@ -1107,6 +1115,7 @@ cmd_update() { # up -> Update run.sh internals before OS-specific setup.
         -v prefix_handlers_marker="$prefix_handlers_marker" \
         -v user_default_params_marker="$user_default_params_marker" \
         -v user_defined_commands_marker="$user_defined_commands_marker" \
+        -v entrypoint_marker="$entrypoint_marker" \
         -v insert_path_routes="$insert_path_routes" \
         -v insert_user_default_params="$insert_user_default_params" '
         FNR == NR {
@@ -1137,6 +1146,15 @@ cmd_update() { # up -> Update run.sh internals before OS-specific setup.
                 source_user_default_params = source_user_default_params $0 ORS
             }
 
+            # Collect the entrypoint block (marker to EOF) so it can replace
+            # a stale entrypoint in the target file.
+            if ($0 == entrypoint_marker) {
+                in_source_entrypoint = 1
+            }
+            if (in_source_entrypoint) {
+                source_entrypoint = source_entrypoint $0 ORS
+            }
+
             next
         }
         !target_done {
@@ -1151,8 +1169,13 @@ cmd_update() { # up -> Update run.sh internals before OS-specific setup.
         target_done && insert_user_default_params == "yes" && $0 == user_defined_commands_marker {
             printf "%s", source_user_default_params
         }
-        target_done {
-            print
+        target_done && !entrypoint_replaced {
+            if ($0 == entrypoint_marker) {
+                printf "%s", source_entrypoint
+                entrypoint_replaced = 1
+            } else {
+                print
+            }
         }
     ' "$cur_path" "$target" > "$tmp" || {
         rm -f "$tmp"
