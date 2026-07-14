@@ -40,6 +40,9 @@
 #   `./run.sh grok arg`.
 # - This lets you create short aliases: `ln -s run.sh gp` lets you run
 #   `cmd_gp` via `./gp` instead of `./run.sh gp`.
+# - If the symlink name doesn't match any command, alias, or handler prefix,
+#   it is treated as a direct alias for the script itself: `run_sh` → `run.sh`
+#   behaves identically to `./run.sh`.
 #
 # Handler argument rules:
 # - `./run.sh test_demo a b` calls `run_test_handler demo a b`.
@@ -1200,9 +1203,17 @@ cmd_doc()
 # Symlink dispatch: if the script is invoked via a symlink whose name differs
 # from the real file name (e.g., `grok` → `run.sh`), prepend the symlink name
 # as the command so that `grok arg` behaves as `./run.sh grok arg`.
+# If the symlink name doesn't match any command, alias, or handler prefix,
+# treat it as a direct alias for the script itself — `run_sh` → `run.sh`
+# behaves identically to `./run.sh`.
 _real_name="$(basename "$(_internal_resolve_real_path "$cur_path")")"
 if [[ "$cur_filename" != "$_real_name" ]]; then
-    run_main "$cur_filename" "$@"
+    if find_exact_cmd "$cur_filename" >/dev/null 2>&1 \
+       || _internal_find_handler_prefix "$cur_filename" >/dev/null 2>&1; then
+        run_main "$cur_filename" "$@"
+    else
+        run_main "$@"
+    fi
 else
     run_main "$@"
 fi
