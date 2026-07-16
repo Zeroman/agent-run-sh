@@ -19,10 +19,16 @@ target_run_sh="${tmp_dir}/run.sh"
 
 # Simulate a legacy run.sh whose entrypoint is the old single-line form.
 # Replace everything from "# --- Script Entrypoint ---" onward with the
-# old entrypoint.
+# old entrypoint. Also strip run_entrypoint() so update must re-inject it
+# via the launcher prefix splice (not only the EOF call site).
 {
     awk '
         $0 == "# --- Script Entrypoint ---" { exit }
+        /^run_entrypoint\(\) \{/ { skip_ep = 1; next }
+        skip_ep {
+            if ($0 == "}") { skip_ep = 0 }
+            next
+        }
         { print }
     ' "$RUN_SH"
     printf '# --- Script Entrypoint ---\nrun_main "$@"\n'
@@ -37,6 +43,10 @@ else
     echo "FAIL: pre-condition — target does not have old entrypoint" >&2
     exit 1
 fi
+if grep -q '^run_entrypoint()' "$target_run_sh"; then
+    echo "FAIL: pre-condition — target still defines run_entrypoint" >&2
+    exit 1
+fi
 
 # Run update.
 (
@@ -46,7 +56,13 @@ fi
 
 failed=0
 
-# After update, the entrypoint should contain symlink dispatch logic.
+# After update, symlink dispatch lives in run_entrypoint(); the EOF call site
+# must invoke it (not the legacy run_main "$@").
+if ! grep -q '^run_entrypoint()' "$target_run_sh" 2>/dev/null; then
+    echo "FAIL: entrypoint was not updated — missing run_entrypoint function" >&2
+    failed=1
+fi
+
 if ! grep -q '_internal_resolve_real_path' "$target_run_sh" 2>/dev/null; then
     echo "FAIL: entrypoint was not updated — missing _internal_resolve_real_path" >&2
     failed=1
@@ -57,7 +73,11 @@ if ! grep -q 'find_exact_cmd.*cur_filename' "$target_run_sh" 2>/dev/null; then
     failed=1
 fi
 
-# The old single-line entrypoint should no longer be the last executable line.
+if ! tail -3 "$target_run_sh" | grep -qx 'run_entrypoint "$@"'; then
+    echo "FAIL: EOF call site is not 'run_entrypoint \"$@\"'" >&2
+    failed=1
+fi
+
 if tail -3 "$target_run_sh" | grep -qx 'run_main "$@"'; then
     echo "FAIL: old entrypoint 'run_main \"$@\"' still present at end of file" >&2
     failed=1

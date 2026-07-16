@@ -12,10 +12,10 @@ fi
 tmp_run_copy="$(mktemp)"
 trap 'rm -f "$tmp_run_copy"' EXIT
 
-# Drop the entrypoint line so sourcing does not execute run_main, then add
+# Drop the entrypoint line so sourcing does not execute dispatch, then add
 # commands whose alias/comment contain '@'.
 {
-    awk '$0 != "run_main \"$@\""' "$RUN_SH"
+    awk '$0 != "run_entrypoint \"$@\"" && $0 != "run_main \"$@\""' "$RUN_SH"
     printf '\ncmd_at_fields() { # at@alias -> contact user@example.com\n'
     printf '    echo "cmd_at_fields"\n'
     printf '}\n'
@@ -58,7 +58,7 @@ else
     failed=1
 fi
 
-actual="${HANDLER_COMMENT_BY_NAME[mail_*]}"
+actual="${HANDLER_COMMENT_BY_NAME[mail_…]}"
 expected="route user@example.com"
 if [[ "$actual" == "$expected" ]]; then
     echo "PASS handler comment with @ is stored intact"
@@ -72,6 +72,37 @@ if [[ "$help_output" == *"at_fields (at@alias)"* && "$help_output" == *"contact 
     echo "PASS help output keeps @ fields intact"
 else
     echo "FAIL help output keeps @ fields intact" >&2
+    failed=1
+fi
+
+if [[ "$help_output" == *"Commands:"* && "$help_output" == *"Prefix handlers:"* ]]; then
+    echo "PASS help output sections commands and prefix handlers"
+else
+    echo "FAIL help output missing Commands / Prefix handlers sections" >&2
+    failed=1
+fi
+
+if [[ "$help_output" == *"Path routes:"* && "$help_output" == *"tests/…"* ]]; then
+    echo "PASS help output lists path route examples"
+else
+    echo "FAIL help output missing Path routes / tests/… example" >&2
+    failed=1
+fi
+
+if [[ "$help_output" == *"test_…"* ]]; then
+    echo "PASS help output lists test_… prefix handler"
+else
+    echo "FAIL help output missing test_… prefix handler" >&2
+    failed=1
+fi
+
+if [[ "$help_output" == *"Usage notes:"* \
+   && "$help_output" == *"--target"* \
+   && "$help_output" == *"End flags:"* \
+   && "$help_output" == *"Symlink:"* ]]; then
+    echo "PASS help output includes Usage notes for defaults/--/symlink"
+else
+    echo "FAIL help output missing Usage notes section" >&2
     failed=1
 fi
 

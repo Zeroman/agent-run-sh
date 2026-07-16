@@ -12,8 +12,8 @@ fi
 tmp_run_copy="$(mktemp)"
 trap 'rm -f "$tmp_run_copy"' EXIT
 
-# Drop the entrypoint line so sourcing does not execute run_main.
-awk '$0 != "run_main \"$@\""' "$RUN_SH" > "$tmp_run_copy"
+# Drop the entrypoint line so sourcing does not execute dispatch.
+awk '$0 != "run_entrypoint \"$@\"" && $0 != "run_main \"$@\""' "$RUN_SH" > "$tmp_run_copy"
 
 # shellcheck disable=SC1090
 source "$tmp_run_copy"

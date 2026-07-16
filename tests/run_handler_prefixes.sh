@@ -12,10 +12,10 @@ fi
 tmp_run_copy="$(mktemp)"
 trap 'rm -f "$tmp_run_copy"' EXIT
 
-# Drop the entrypoint line so sourcing does not execute run_main, then add
+# Drop the entrypoint line so sourcing does not execute dispatch, then add
 # overlapping handlers to verify longest-prefix dispatch.
 {
-    awk '$0 != "run_main \"$@\""' "$RUN_SH"
+    awk '$0 != "run_entrypoint \"$@\"" && $0 != "run_main \"$@\""' "$RUN_SH"
     printf '\nrun_foo_handler() {\n'
     printf '    printf "foo:%%s\\n" "$*"\n'
     printf '}\n'

@@ -17,7 +17,7 @@ run_conflict_case() {
 
     tmp_run_copy="$(mktemp)"
     {
-        awk '$0 != "run_main \"$@\""' "$RUN_SH"
+        awk '$0 != "run_entrypoint \"$@\"" && $0 != "run_main \"$@\""' "$RUN_SH"
         printf '\n%s\n' "$body"
     } > "$tmp_run_copy"
 

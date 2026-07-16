@@ -67,7 +67,7 @@ for marker in \
 done
 
 # User-defined commands must still execute and pick up restored defaults.
-actual="$(cd "$tmp_dir" && "$target_run_sh" test_1)"
+actual="$(cd "$tmp_dir" && "$target_run_sh" show_target)"
 expected=$'target=demo\ntarget_dir='"${tmp_dir}"$'/demo'
 
 if [[ "$actual" != "$expected" ]]; then

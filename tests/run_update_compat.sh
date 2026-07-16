@@ -45,7 +45,7 @@ if ! awk '$0 ~ /^_internal_init_default_params\(\) \{$/ { found = 1 } END { exit
     exit 1
 fi
 
-actual="$(cd "$tmp_dir" && "$target_run_sh" test_1)"
+actual="$(cd "$tmp_dir" && "$target_run_sh" show_target)"
 expected=$'target=demo\ntarget_dir='"${tmp_dir}"$'/demo'
 
 if [[ "$actual" != "$expected" ]]; then

@@ -8,28 +8,41 @@
 # - Requires Bash 4.0 or newer.
 #
 # How commands are defined:
-# - `cmd_<name>()` defines a normal command, for example `cmd_test_1()` becomes
-#   `./run.sh test_1`.
+# - `cmd_<name>()` defines a normal command, for example `cmd_hello()` becomes
+#   `./run.sh hello`.
 # - `run_<prefix>_handler()` defines a prefix handler, for example
 #   `run_test_handler()` handles `./run.sh test_xxx`.
 # - Command and handler names may contain letters, numbers, and underscores.
-# - Nearby comments become help text.
-# - `alias -> comment` comments provide both alias and help text; comments
-#   without `->` provide help text only.
 # - Command names must be unique; aliases must be unique; aliases must not
-#   conflict with command names.
+#   conflict with any command name (including the command's own name).
+# - Do not define `run_cmd_handler`: `cmd_` is reserved for command functions.
 #
-# Supported comment layouts:
-# - same line: `cmd_test_1() { # a1 -> test 1`
-# - next line: `cmd_test_2()  # a2 -> test 2`
+# Nearby comments (help text / optional short alias):
+# - Default: write help text only. `./run.sh <name>` already works without an
+#   alias comment.
+#     cmd_env() { # Print environment variables.
+# - Optional short alias: ONLY when you want a second, shorter invoke name.
+#   Grammar:  # <short_alias> -> <help text>
+#     Left of  `->` = short alias (must be DIFFERENT from <name>)
+#     Right of `->` = help text shown by `./run.sh help`
+#     cmd_update() { # up -> Update run.sh internals.
+#     => invoke as `./run.sh update` OR `./run.sh up`
+# - WRONG (conflicts, breaks the whole script):
+#     cmd_env() { # env -> Print env.     # "env" is already the command name
+#     cmd_foo() { # bar -> ...            # if cmd_bar already exists
+# - Prefer no alias unless the short form is clearly useful (e.g. up, h, b).
+#
+# Supported comment layouts (position of the # comment):
+# - same line: `cmd_hello() { # hi -> Say hello.`
+# - next line: `cmd_build()  # b -> Build the project.`
 # - previous line:
-#   `# z3 -> test 3`
-#   `cmd_test_3()`
+#   `# st -> Show status.`
+#   `cmd_status()`
 #
 # How input is matched and executed:
 # 1. exact command name or alias
-# 2. handler prefix like `test_*`; the longest matching handler prefix wins
-# 3. path route like `tests/*`; the longest matching path prefix wins
+# 2. handler prefix like `test_…`; the longest matching handler prefix wins
+# 3. path route like `tests/…`; the longest matching path prefix wins
 # 4. fuzzy command match
 # 5. raw handler fallback
 #
@@ -53,9 +66,16 @@
 # - Route prefixes must end with `/`.
 # - A path route function receives the full matched path as `$1`, followed by
 #   remaining command arguments.
+# - Example: `./run.sh tests/cc -k smoke` → `run_pytest tests/cc -k smoke`.
 # - Path routes bypass launcher --flag default-arg parsing for arguments
 #   after the path token; leading --flags before the path token are still
 #   parsed as launcher defaults.
+#
+# Default args / flags (see also `./run.sh help` Usage notes):
+# - `./run.sh --target prod show_target` sets shell var `target=prod` before the cmd.
+# - Forms: `--name value`, `--name=value`, `--name` (true), `--no-name` (false).
+# - `--` stops launcher flag parsing; remaining tokens go to the command as-is.
+# - `-p` or `pause` waits after the command finishes.
 #
 # Fuzzy match rules:
 # - command names are split on `_`
@@ -74,6 +94,16 @@
 #   on stdout for piping.
 # - Do not introduce Bash features newer than Bash 4 without updating the
 #   version guard.
+# - Adding a new command (do NOT read the whole file):
+#   1. Grep/search the exact marker:
+#        # --- AI insert: new cmd_* functions below this line ---
+#   2. Insert the new `cmd_<name>()` block immediately BELOW that line
+#      (above `# --- Script Entrypoint ---`).
+#   3. Default to help-only comments (`# help text`).
+#      Do not write `# <name> -> ...` — that reuses the command name as an
+#      alias and fails with: alias 'X' for cmd_X conflicts with command name
+#      cmd_X. Only add `# <short> -> help` when short is a real shorter shortcut.
+#   4. Smoke-check: `./run.sh help` or `./run.sh <name>`.
 
 RUN_SH_MIN_BASH_MAJOR=4
 if [[ -z "${BASH_VERSINFO[0]:-}" || "${BASH_VERSINFO[0]}" -lt "$RUN_SH_MIN_BASH_MAJOR" ]]; then
@@ -213,7 +243,8 @@ _internal_scan_script_index() {
     # Single source scan for both commands and handlers.
     # Output format:
     #   cmd<sep>name<sep>alias<sep>comment
-    #   handler<sep>prefix_*<sep><sep>comment
+    #   handler<sep>prefix_…<sep><sep>comment
+    # (… = placeholder for remaining args; avoid * which looks like a glob)
     awk -v sep="$RUN_SH_FIELD_SEP" '
         BEGIN { OFS=sep ; ORS="\n" }
         { lines[NR] = $0 }
@@ -264,7 +295,7 @@ _internal_scan_script_index() {
                 if (line ~ /^[[:space:]]*run_([A-Za-z0-9_]+)_handler[[:space:]]*\(\)/) {
                     name = line
                     sub(/^[[:space:]]*run_/, "", name)
-                    sub(/_handler.*/, "_*", name)
+                    sub(/_handler.*/, "_…", name)
 
                     rest_of_line = line
                     sub(/^[[:space:]]*run_[A-Za-z0-9_]+_handler[[:space:]]*\(\)[[:space:]]*/, "", rest_of_line)
@@ -373,7 +404,8 @@ _internal_load_scan_data() {
         [[ -z "$name" ]] && continue
         HANDLER_NAMES+=("$name")
         HANDLER_COMMENT_BY_NAME["$name"]="$comment"
-        prefix="${name%\*}"
+        # Display form is "prefix_…"; strip placeholder to recover the prefix.
+        prefix="${name%…}"
         prefix="${prefix%_}"
         if [[ -n "$prefix" ]]; then
             HANDLER_EXISTS["$prefix"]=1
@@ -551,11 +583,15 @@ _internal_run_cmd_by_name() {
 _internal_format_help() {
     local cmd_data="$1"
     local handler_data="$2"
-    local all_data="${handler_data}"$'\n'"${cmd_data}"
     local max_len=0
-    local name alias comment display_name
+    local name alias comment display_name line
     local help_line=""
-    local other_lines=""
+    local cmd_lines=""
+    local handler_lines=""
+    local path_lines=""
+    local has_handlers=0
+    local has_path_routes=0
+    local i prefix func
 
     while IFS="$RUN_SH_FIELD_SEP" read -r name alias _
     do
@@ -563,7 +599,12 @@ _internal_format_help() {
         display_name="$name"
         [[ -n "$alias" ]] && display_name="$name ($alias)"
         (( ${#display_name} > max_len )) && max_len=${#display_name}
-    done <<< "$all_data"
+    done <<< "${cmd_data}"$'\n'"${handler_data}"
+
+    for prefix in "${RUN_PATH_ROUTE_PREFIXES[@]}"; do
+        display_name="${prefix}…"
+        (( ${#display_name} > max_len )) && max_len=${#display_name}
+    done
 
     while IFS="$RUN_SH_FIELD_SEP" read -r name alias comment
     do
@@ -574,12 +615,53 @@ _internal_format_help() {
         if [[ "$name" == "help" ]]; then
             help_line="$line"
         else
-            other_lines+="$line"$'\n'
+            cmd_lines+="$line"$'\n'
         fi
-    done <<< "$all_data"
+    done <<< "$cmd_data"
 
+    while IFS="$RUN_SH_FIELD_SEP" read -r name alias comment
+    do
+        [[ -z "$name" ]] && continue
+        has_handlers=1
+        display_name="$name"
+        [[ -n "$alias" ]] && display_name="$name ($alias)"
+        printf -v line "  %-*s - %s" "$max_len" "$display_name" "$comment"
+        handler_lines+="$line"$'\n'
+    done <<< "$handler_data"
+
+    for ((i = 0; i < ${#RUN_PATH_ROUTE_PREFIXES[@]}; i++)); do
+        has_path_routes=1
+        prefix="${RUN_PATH_ROUTE_PREFIXES[i]}"
+        func="${RUN_PATH_ROUTE_FUNCS[i]}"
+        display_name="${prefix}…"
+        comment="Path route → ${func} (e.g. ./${cur_filename} ${prefix}cc …)"
+        printf -v line "  %-*s - %s" "$max_len" "$display_name" "$comment"
+        path_lines+="$line"$'\n'
+    done
+
+    printf 'Commands:\n'
     [[ -n "$help_line" ]] && printf '%s\n' "$help_line"
-    printf '%s' "$other_lines"
+    printf '%s' "$cmd_lines"
+    if ((has_handlers)); then
+        printf '\nPrefix handlers:\n'
+        printf '%s' "$handler_lines"
+    fi
+    if ((has_path_routes)); then
+        printf '\nPath routes:\n'
+        printf '%s' "$path_lines"
+    fi
+
+    # Fixed usage notes (launcher features not discoverable from cmd_*/handlers).
+    printf '\nUsage notes:\n'
+    printf '  Defaults:  ./%s --target prod show_target\n' "$cur_filename"
+    printf '             ./%s --flag=value <cmd> …\n' "$cur_filename"
+    printf '             ./%s --no-flag <cmd>          # sets flag=false\n' "$cur_filename"
+    printf '             ./%s --flag <cmd>             # sets flag=true (no value)\n' "$cur_filename"
+    printf '  End flags: ./%s -- <cmd> …               # stop launcher --flag parsing\n' "$cur_filename"
+    printf '  Pause:     ./%s -p <cmd> …  or  pause     # wait after command\n' "$cur_filename"
+    printf '  Symlink:   ln -s %s doc && ./doc         # same as ./%s doc\n' "$cur_filename" "$cur_filename"
+    printf '             ln -s %s myrun && ./myrun hello\n' "$cur_filename"
+    printf '             # link name not a cmd/alias/handler → plain script alias\n'
 }
 
 _internal_show_output() {
@@ -920,7 +1002,28 @@ run_main() {
     return 1
 }
 
-cmd_help() { # Show all available commands and handler prefixes.
+# Script entrypoint body. Invoked once at EOF so all cmd_* / handlers are defined.
+# Symlink dispatch: if invoked via a symlink whose name differs from the real
+# file name (e.g. `grok` → `run.sh`), prepend the symlink name as the command
+# so `grok arg` behaves as `./run.sh grok arg`. If the symlink name matches no
+# command, alias, or handler prefix, treat it as a direct alias for the script
+# itself (`run_sh` → `run.sh` behaves like `./run.sh`).
+run_entrypoint() {
+    local real_name
+    real_name="$(basename "$(_internal_resolve_real_path "$cur_path")")"
+    if [[ "$cur_filename" != "$real_name" ]]; then
+        if find_exact_cmd "$cur_filename" >/dev/null 2>&1 \
+           || _internal_find_handler_prefix "$cur_filename" >/dev/null 2>&1; then
+            run_main "$cur_filename" "$@"
+        else
+            run_main "$@"
+        fi
+    else
+        run_main "$@"
+    fi
+}
+
+cmd_help() { # Show commands, handlers, path routes, and usage notes.
     local output
     _internal_load_scan_data || return $?
     output=$(_internal_format_help "$CMD_DATA" "$HANDLER_DATA")
@@ -941,6 +1044,7 @@ fi
 
 # --- Path Routes ---
 # Route path-like commands before fuzzy matching.
+# Example: ./run.sh tests/cc -k smoke → run_pytest tests/cc -k smoke
 add_path_route "tests/" run_pytest
 
 run_pytest() {
@@ -950,22 +1054,19 @@ run_pytest() {
 
 # --- Prefix Handlers ---
 # A handler receives commands that share one prefix:
-# - `run_test_handler` handles `test_*`
-# - `./run.sh test_demo` calls `run_test_handler demo`
-# - `./run.sh test` calls `run_test_handler` with the remaining args
-run_cmd_handler() { # Handles commands starting with the 'cmd_' prefix.
+# - `run_test_handler` handles `test_…`
+# - `./run.sh test_demo a b` calls `run_test_handler demo a b`
+# - `./run.sh test a b` calls `run_test_handler a b`
+# Do not define run_cmd_handler — cmd_ is reserved for cmd_<name>() commands.
+run_test_handler() { # Demo prefix: test_… → remaining args.
     echo "$@"
 }
 
-run_test_handler() { # Handles commands starting with the 'test_' prefix.
+run_py_handler() { # Demo prefix: py_… → remaining args.
     echo "$@"
 }
 
-_run_fix_handler() { # Handles commands starting with the 'fix_' prefix.
-    echo "$@"
-}
-
-run_dc_handler() { # Handles commands starting with the 'dc_' prefix.
+run_dc_handler() { # Forward dc_… to docker.
     docker "$@"
 }
 
@@ -980,8 +1081,13 @@ _internal_init_default_params() {
 
 # --- User-defined Commands ---
 # Add new commands as `cmd_<name>()`.
-# Put a nearby comment in one of the supported formats if you want `help` to
-# show alias/comment metadata.
+# AI: do not scan the whole file — jump to the insert marker near Entrypoint:
+#   # --- AI insert: new cmd_* functions below this line ---
+# Comment forms (see file header for full rules):
+#   cmd_foo() { # Help text only.              # default: no alias
+#   cmd_foo() { # f -> Help text.              # optional: short alias "f"
+# Never use the command name as the alias:
+#   cmd_foo() { # foo -> Help.                 # WRONG: conflicts with name
 cmd_gen() { # Generate a fresh run.sh template in the current directory.
     local target="${PWD}/run.sh"
 
@@ -995,14 +1101,20 @@ cmd_gen() { # Generate a fresh run.sh template in the current directory.
         /^# --- User-defined Commands ---$/ {
             print
             print "# Example:"
-            print "# cmd_hello() { # h -> Say hello."
+            print "# cmd_hello() { # Say hello.              # help only (default)"
             print "#     echo \"hello $@\""
             print "# }"
+            print "# cmd_update() { # up -> Update stuff.    # optional short alias"
+            print "#     ..."
+            print "# }"
+            print "# Do NOT write: cmd_env() { # env -> ...  # alias must != command name"
             drop_user_commands = 1
             next
         }
         /^# --- Script Entrypoint ---$/ {
             if (drop_user_commands) {
+                print ""
+                print "# --- AI insert: new cmd_* functions below this line ---"
                 print ""
             }
             drop_user_commands = 0
@@ -1187,34 +1299,27 @@ cmd_update() { # up -> Update run.sh internals before OS-specific setup.
     echo "Updated: $target"
 }
 
-cmd_test_1() { # test 1
+# Demo commands: comment layouts, shared defaults, and symlink fixture.
+cmd_show_target() { # Print shared target defaults (demo for --target).
     printf 'target=%s\n' "$target"
     printf 'target_dir=%s\n' "$target_dir"
 }
 
-cmd_test_2()  # a2 -> test 2
+cmd_hello()  # hi -> Say hello.
 {
-    echo "cmd_test_2"
+    echo "hello"
 }
 
-# z3 -> test 3
-cmd_test_3()
+# st -> Show status.
+cmd_status()
 {
-    echo 'cmd_test_3'
+    echo 'status'
 }
 
-cmd_test_4()
-# r4 -> test 3
+cmd_deploy()
+# d -> Deploy.
 {
-    echo 'cmd_test_4'
-}
-
-cmd_pref_aa_bb() {
-    echo ''
-}
-
-cmd_pref_aa_cc() {
-    echo ''
+    echo 'deploy'
 }
 
 cmd_doc()
@@ -1222,21 +1327,11 @@ cmd_doc()
     echo 'doc'
 }
 
+# --- AI insert: new cmd_* functions below this line ---
+# Grep this exact line; insert new cmd_*() blocks immediately below.
+# Leave `# --- Script Entrypoint ---` as the section end.
+
 # --- Script Entrypoint ---
-# Symlink dispatch: if the script is invoked via a symlink whose name differs
-# from the real file name (e.g., `grok` → `run.sh`), prepend the symlink name
-# as the command so that `grok arg` behaves as `./run.sh grok arg`.
-# If the symlink name doesn't match any command, alias, or handler prefix,
-# treat it as a direct alias for the script itself — `run_sh` → `run.sh`
-# behaves identically to `./run.sh`.
-_real_name="$(basename "$(_internal_resolve_real_path "$cur_path")")"
-if [[ "$cur_filename" != "$_real_name" ]]; then
-    if find_exact_cmd "$cur_filename" >/dev/null 2>&1 \
-       || _internal_find_handler_prefix "$cur_filename" >/dev/null 2>&1; then
-        run_main "$cur_filename" "$@"
-    else
-        run_main "$@"
-    fi
-else
-    run_main "$@"
-fi
+# Must stay last so every cmd_* / handler is defined before dispatch runs.
+# Logic lives in run_entrypoint() (launcher internals above).
+run_entrypoint "$@"
