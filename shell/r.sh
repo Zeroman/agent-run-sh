@@ -33,4 +33,11 @@ run_shortcut() {
 }
 
 # In zsh this shadows the history replay builtin (still available as builtin r).
-function r() { run_shortcut "$@"; }
+if ! alias r >/dev/null 2>&1 && ! typeset -f r >/dev/null 2>&1; then
+    function r() { run_shortcut "$@"; }
+fi
+
+# Keep existing system installations and user-defined commands intact.
+if ! command -v run_sh >/dev/null 2>&1; then
+    function run_sh() { "$_run_sh_shell_dir/../run.sh" "$@"; }
+fi
