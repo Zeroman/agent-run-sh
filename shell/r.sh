@@ -30,7 +30,23 @@ fi
 _agent_run_sh_loaded=1
 
 function r() {
+    if [[ ${1:-} == -p || ${1:-} == pause ]]; then
+        shift
+        (( $# )) || { echo 'Usage: r -p <command> [args...]' >&2; return 2; }
+        local answer=''
+        printf 'Run %s? [y/N] ' "$1" >&2
+        read -r answer || return 1
+        case $answer in
+            y|Y|[yY][eE][sS]) ;;
+            *) echo 'Cancelled.' >&2; return 1 ;;
+        esac
+    fi
     case ${1:-} in
+        inspect)
+            shift
+            command bash "$_run_sh_shell_dir/inspect.sh" "$@"
+            return $?
+            ;;
         gen|update)
             if (( $# != 1 )); then
                 echo "Usage: r $1 (use ./run.sh $1 for a project command)" >&2

@@ -7,7 +7,7 @@ Give coding agents, CI, and teammates one predictable place to discover and run 
 ```bash
 ./run.sh --list --tsv      # Machine-readable command index (no need to read the whole script)
 ./run.sh check_app         # Run an exact command
-./run.sh check_app -- -p   # Forward -p unchanged to the command
+./run.sh check_app -p   # Forward -p unchanged to the command
 ```
 
 ### Why `agent-run-sh`?
@@ -44,9 +44,10 @@ Verify discovery and execution:
 
 ```console
 $ ./run.sh --list --tsv
-check_app		Check Bash syntax and print forwarded arguments.
+type	name	alias	line	invocation	description
+command	check_app		87	./run.sh check_app	Check Bash syntax and print forwarded arguments.
 
-$ ./run.sh check_app -- -p "two words"
+$ ./run.sh check_app -p "two words"
 Syntax OK
 arg=<-p>
 arg=<two words>
@@ -67,26 +68,40 @@ Commit `./run.sh` with your project. Teammates can run it without cloning this r
 Drop this snippet into your project's `AGENTS.md`:
 
 ```text
-Run project commands from the repository root.
-Use ./run.sh --list --tsv to discover commands and ./run.sh help for routes and handlers.
-Use full command names. For commands and handlers, put -- before tool flags.
-For path routes, pass flags directly after the path.
-Edit existing cmd_<name>() functions in place. Add new ones below the `# --- AI insert`
-marker. Default to help-only comments (`# description`); only add `# <alias> ->`
-when a distinct shorter name is needed. Check edits with `./run.sh --check`.
+In a trusted project, run ./run.sh --list --tsv from the repository root.
+Read the header. Use line to locate declarations. Replace NAME or PATH in
+invocation with the actual suffix or path. Do not eval the listing.
+Use --target=prod, --flag or --no-flag before the command for launcher defaults.
+Pass tool options after the command without adding a separator.
+Edit functions in place. Add cmd_<name>() below the AI insert marker.
+Validate edits with ./run.sh --check.
 ```
 
-**TSV output format**:
-- One row per project command, with no header. The built-in help command is excluded from listings and counts.
-- Three literal-tab-separated columns: **name**, **alias**, **description** (empty fields stay empty).
+`./run.sh --list` and `./run.sh --list --tsv` produce the same six tab-separated
+columns with a header. Keep empty fields. The built-in help command is excluded.
 
-Use `./run.sh --list --tsv build` to return only names or aliases containing
-the literal text `build`. Filtering is case-sensitive. No matches produce no rows.
-`./run.sh --check` validates Bash syntax, command and alias conflicts, and registered
-functions without dispatching a project command.
+| type | name | alias | line | invocation | description |
+| --- | --- | --- | --- | --- | --- |
+| command | build | b | 90 | `./run.sh build` | Build |
+| handler | test_ | | 78 | `./run.sh test_NAME` | Test suite |
+| route | tests/ | | 74 | `./run.sh tests/PATH` | run_pytest |
 
-> [!WARNING]
-> Running `./run.sh --check`, `./run.sh help` or `./run.sh --list --tsv` executes the script's top-level setup. Inspect unfamiliar repositories before running their `run.sh`.
+Line numbers are one-based and point to the declaration or route registration.
+Example numbers vary by file. Use `./run.sh --list --tsv build` to match a literal
+substring of a name or alias, case-sensitively. No matches leave just the header.
+
+Direct `--list`, `help`, `--help` and `--check` calls skip project setup in this
+template. Checks cover Bash syntax, command and alias conflicts, and literal
+route targets. This line-based scanner can miss dynamic registrations or report
+conditional definitions and examples inside heredocs.
+
+**Untrusted repositories** can change any part of their launcher. Read it as
+text first. If you have a separate trusted copy, use that copy to inspect the
+target without executing it.
+
+```bash
+bash "$HOME/agent-run-sh/run.sh" --inspect ./run.sh
+```
 
 ## Dispatch and arguments
 
@@ -95,14 +110,14 @@ functions without dispatching a project command.
 | `./run.sh help` | Show project commands, prefix handlers and routes. |
 | `./run.sh --help` | Include launcher usage and options. |
 | `./run.sh --target=prod check_app` | Set the Bash variable `target=prod` before running the command. |
-| `./run.sh check_app -- --verbose -p` | Forward both flags unchanged to `cmd_check_app`. |
-| `./run.sh test_unit -- -k smoke` | Sample prefix handler `run_test_handler` receives `unit -k smoke`. |
+| `./run.sh check_app --verbose -p` | Forward both flags unchanged to `cmd_check_app`. |
+| `./run.sh test_unit -k smoke` | Sample prefix handler `run_test_handler` receives `unit -k smoke`. |
 | `./run.sh tests/foo -p plug` | Sample path route receives `tests/foo` and all trailing arguments unchanged. |
 
 **Key rules**:
 - **Resolution order**: Registered path routes → exact command name or alias → prefix handlers. When multiple paths or handlers match, the longest prefix wins. Unknown commands exit nonzero.
-- **Boolean flags**: Prefer `--flag=true` (or `--no-flag` for false). A bare `--flag` consumes the next non-option token, which can accidentally swallow a command name.
-- **Argument separator (`--`)**: Everything after `--` is forwarded untouched. Before `--`, `-p` and `pause` are reserved by the launcher to prompt for confirmation (ordinary `cmd_*` commands only). After a matched path route, all trailing arguments are always forwarded.
+- Before the command, `--key=value` assigns a value, `--flag` sets true and `--no-flag` sets false. A bare flag never consumes the next word.
+- Commands, handlers and routes receive all trailing arguments literally, including `--`, `-p` and `pause`. Direct calls reject leading `-p` and `pause` without prompting.
 
 > [!NOTE]
 > New projects start with empty route and handler sections. The last two examples require the definitions below. Updating an existing script preserves its registered routes and handlers.
@@ -111,12 +126,12 @@ functions without dispatching a project command.
 
 Add the handlers you need in the marked sections. Edit existing definitions in place to avoid registering a route twice.
 
-- **Prefix handlers** (`# --- Prefix Handlers ---`): Group related commands under one prefix (`run_cmd_handler` is reserved).
+- **Prefix handlers** (`# --- Prefix Handlers ---`): Group related commands under one prefix.
   ```bash
   run_test_handler() { # Run test suites: test_<suite>
       pytest "tests/$1" "${@:2}"
   }
-  # ./run.sh test_unit -- -k smoke  ->  run_test_handler unit -k smoke
+  # ./run.sh test_unit -k smoke  ->  run_test_handler unit -k smoke
   ```
 - **Path routes** (`# --- Path Routes ---`): Dispatch path-like arguments directly (prefix must end with `/`).
   ```bash
@@ -142,6 +157,8 @@ After cloning as shown above, run the installer once. It uses `$SHELL` to select
 
 Open a new terminal, or run `source "$HOME/agent-run-sh/shell/r.sh"` to try it immediately. Keep the checkout in place because the startup file loads the wrapper from it.
 
+- `r inspect [FILE]` inspects a script as text, defaulting to `./run.sh`. You can also use `bash "$HOME/agent-run-sh/shell/inspect.sh" ./run.sh`.
+- `r -p deploy` or `r pause deploy` asks before execution. Put the confirmation option first.
 - `r gen` creates `run.sh` in the current directory and leaves existing files alone.
 - `r update` refreshes the current project's launcher from the installed template.
 - `r` shows project help and `r <command>` runs a command. For project commands named `gen` or `update`, use `./run.sh gen` or `./run.sh update`.
@@ -157,7 +174,7 @@ From a project root, try `r cap`:
 
 ## Upgrading
 
-Formerly **fast_cmd_bash**. Direct `./run.sh` calls no longer perform fuzzy matching—replace partial command names in CI and automation with full names or explicit aliases before upgrading.
+Migrate callers before upgrading. Change `./run.sh --target prod build -- --force` to `./run.sh --target=prod build --force`. Move options that set global variables before the command. Remove any `--` injected by project code for the old parser. Use full command names, read the six-column header and move confirmation to the interactive wrapper or the business command itself.
 
 With the interactive wrapper loaded and a clean working tree, run from your project root:
 

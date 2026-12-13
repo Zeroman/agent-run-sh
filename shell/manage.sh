@@ -62,11 +62,16 @@ merge_launcher() {
             core=template[6]
             if (!seen[6]) {
                 sub(/# run-sh: project-first\n/, "", header)
-                sub(/^[^\n]*\n/, "", core)
+                # Legacy layout loads helpers first. Move the setup guard around
+                # the project block, keeping both ends in managed sections.
+                guard="if [[ $_rs_discover == no ]]; then"
+                sub(/if \[\[ \$[_]rs_discover == no \]\]; then\n$/, "", header)
+                sub(/^[^\n]*\nfi\n/, "", core)
+                sub(/---\n/, "---\nfi\n", template[7])
                 sub(/OS-specific setup and Launcher internals/, "OS-specific setup and Script Entrypoint", header)
             }
             printf "%s", header
-            if (!seen[6]) printf "%s", core
+            if (!seen[6]) printf "%s%s\n", core, guard
             for (i=1; i<=5; i++) {
                 if (seen[i]) printf "%s", project[i]
                 else if (i==4) {

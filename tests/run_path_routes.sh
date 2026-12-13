@@ -72,7 +72,7 @@ else
     failed=1
 fi
 
-actual="$(run_main --target prod tests/demo --headed)"
+actual="$(run_main --target=prod tests/demo --headed)"
 expected="pytest path=tests/demo args=--headed target=prod"
 if [[ "$actual" == "$expected" ]]; then
     echo "PASS path route parses leading --flags as launcher defaults"

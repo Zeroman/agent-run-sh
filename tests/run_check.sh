@@ -21,8 +21,8 @@ fixture
 ./run.sh --check > report
 grep -q 'OK' report
 [[ ! -e ran ]]
-[[ $(./run.sh --list --tsv build) == $'build_app\tba\tCompile the app' ]]
-[[ $(./run.sh --list --tsv ba) == $'build_app\tba\tCompile the app' ]]
+[[ $(./run.sh --list --tsv build | tail -n +2 | cut -f2,3,6) == $'build_app\tba\tCompile the app' ]]
+[[ $(./run.sh --list --tsv ba | tail -n +2 | cut -f2,3,6) == $'build_app\tba\tCompile the app' ]]
 [[ ! -e ran ]]
 ./run.sh --target=private-test-value ba >out 2>err
 [[ $(cat ran) == private-test-value ]]

@@ -7,7 +7,7 @@
 ```bash
 ./run.sh --list --tsv      # 机器可读的命令列表（不用读完整个脚本）
 ./run.sh check_app         # 按完整名称执行
-./run.sh check_app -- -p   # 将 -p 原样传给命令
+./run.sh check_app -p   # 将 -p 原样传给命令
 ```
 
 ### 为什么用 `agent-run-sh`？
@@ -44,9 +44,10 @@ cmd_check_app() { # 检查 Bash 语法并打印收到的参数。
 
 ```console
 $ ./run.sh --list --tsv
-check_app		检查 Bash 语法并打印收到的参数。
+type	name	alias	line	invocation	description
+command	check_app		87	./run.sh check_app	检查 Bash 语法并打印收到的参数。
 
-$ ./run.sh check_app -- -p "two words"
+$ ./run.sh check_app -p "two words"
 Syntax OK
 arg=<-p>
 arg=<two words>
@@ -67,23 +68,31 @@ cmd_check_app() { # ca -> 检查 Bash 语法并打印收到的参数。
 可以把下面这段放进项目的 `AGENTS.md`：
 
 ```text
-在项目根目录执行命令。先用 ./run.sh --list --tsv 查找命令，
-用 ./run.sh help 查看路径路由和前缀处理器。使用完整命令名，
-普通命令和前缀处理器用 -- 分隔底层参数。路径路由直接在路径后传参。
-修改命令时直接定位 cmd_<name>()，新增命令放在 `# --- AI insert` 标记下方。
-默认只写说明注释（`# 说明`），确需更短名称时再加 `# <别名> ->`。
-改完执行 `./run.sh --check`。
+在可信项目根目录执行 ./run.sh --list --tsv，按表头读取命令、处理器和路由。
+用 line 定位定义。调用时，将 invocation 中的 NAME 或 PATH 换成实际名称或路径。
+只在命令前传启动器参数，如 --target=prod、--flag、--no-flag。
+命令后的参数全部原样转发，不要额外加 --。不要把清单内容直接交给 eval。
+修改已有函数时原地编辑。新增 cmd_<name>() 放在 AI insert 标记下方。
+改完执行 ./run.sh --check。
 ```
 
-**TSV 输出格式**：
-- 每行一个项目命令，无表头。内置 help 不参与列表和计数。
-- 按制表符分隔三列：**命令名、别名、说明**（缺失字段留空）。
+`./run.sh --list` 与 `./run.sh --list --tsv` 等价。首行是表头，每行用制表符分成六列，空字段保留。内置 help 不参与计数。
 
-用 `./run.sh --list --tsv build` 筛选命令名或别名包含 `build` 的行。按字面匹配，区分大小写，无匹配时输出为空。
-`./run.sh --check` 会检查 Bash 语法、命令名和别名冲突，以及注册的函数是否存在，不会分派项目命令。
+| type | name | alias | line | invocation | description |
+| --- | --- | --- | --- | --- | --- |
+| command | build | b | 90 | `./run.sh build` | 构建 |
+| handler | test_ | | 78 | `./run.sh test_NAME` | 测试套件 |
+| route | tests/ | | 74 | `./run.sh tests/PATH` | run_pytest |
 
-> [!WARNING]
-> 执行 `./run.sh --check`、`./run.sh help` 或 `./run.sh --list --tsv` 也会运行脚本的顶层初始化逻辑。遇到陌生仓库时，请先审查 `run.sh` 再执行。
+`line` 从 1 开始，路径路由指向注册行。示例行号随文件变化。用 `./run.sh --list --tsv build` 按名称或别名做区分大小写的子串筛选。无匹配时只返回表头。
+
+直接运行新版模板的 `--list`、`help`、`--help` 或 `--check` 会跳过项目段。检查包括 Bash 语法、命令名和别名冲突、静态路由目标。扫描器按行识别函数和字面量注册，不解析完整 Bash 语法。条件定义、动态注册和 heredoc 中的示例可能与运行时不同。
+
+**陌生项目**仍可修改脚本的任意部分。请先按文本查看。如果手边有一份可信模板，用它读取目标文件，切勿直接执行陌生仓库里的启动器。
+
+```bash
+bash "$HOME/agent-run-sh/run.sh" --inspect ./run.sh
+```
 
 ## 调用规则
 
@@ -92,14 +101,14 @@ cmd_check_app() { # ca -> 检查 Bash 语法并打印收到的参数。
 | `./run.sh help` | 列出项目命令、前缀处理器和路径路由。 |
 | `./run.sh --help` | 同时显示启动器的用法和选项。 |
 | `./run.sh --target=prod check_app` | 执行命令前设置 Bash 变量 `target=prod`。 |
-| `./run.sh check_app -- --verbose -p` | 将两个选项原样传给 `cmd_check_app`。 |
-| `./run.sh test_unit -- -k smoke` | 示例前缀处理器 `run_test_handler` 收到 `unit -k smoke`。 |
+| `./run.sh check_app --verbose -p` | 将两个选项原样传给 `cmd_check_app`。 |
+| `./run.sh test_unit -k smoke` | 示例前缀处理器 `run_test_handler` 收到 `unit -k smoke`。 |
 | `./run.sh tests/foo -p plug` | 示例路径路由收到 `tests/foo` 及后续所有参数（原样转发）。 |
 
 **核心规则**：
 - **匹配优先级**：已注册的路径路由 → 精确命令名或别名 → 前缀处理器。多个路径或处理器匹配时，最长前缀优先。未知命令返回非零退出码。
-- **布尔选项**：建议写成 `--flag=true`（设为 false 用 `--no-flag`）。单写 `--flag` 会消耗后面的非选项参数，可能把命令名当成值。
-- **参数分隔符（`--`）**：`--` 之后的参数全部原样转发。`--` 之前的 `-p` 和 `pause` 被启动器保留，用于执行前确认（仅对普通 `cmd_*` 命令生效）。路径路由匹配后，路径之后的所有参数始终原样转发。
+- 命令前的 `--key=value` 赋值，`--flag` 为 true，`--no-flag` 为 false。裸开关不读取下一个词。
+- 命令、处理器或路径之后的参数全部原样转发，包括 `--`、`-p` 和 `pause`。直接调用时，前置 `-p` 或 `pause` 会报错，不进入交互。
 
 > [!NOTE]
 > 新项目的路径路由和前缀处理器区域默认为空。表格最后两项需要先添加下方的扩展示例。更新已有项目时会保留已注册的路由和处理器。
@@ -108,12 +117,12 @@ cmd_check_app() { # ca -> 检查 Bash 语法并打印收到的参数。
 
 按需将下列示例加入对应分段。若已有相同定义，请原地修改，避免重复注册路径。
 
-- **前缀处理器**（`# --- Prefix Handlers ---`）：用同一前缀归类一组命令（`run_cmd_handler` 为保留名）。
+- **前缀处理器**（`# --- Prefix Handlers ---`）：用同一前缀归类一组命令。
   ```bash
   run_test_handler() { # 运行测试套件：test_<suite>
       pytest "tests/$1" "${@:2}"
   }
-  # ./run.sh test_unit -- -k smoke  ->  run_test_handler unit -k smoke
+  # ./run.sh test_unit -k smoke  ->  run_test_handler unit -k smoke
   ```
 - **路径路由**（`# --- Path Routes ---`）：直接分派路径形式的参数（前缀必须以 `/` 结尾）。
   ```bash
@@ -139,6 +148,8 @@ cmd_check_app() { # ca -> 检查 Bash 语法并打印收到的参数。
 
 新开终端即可使用。想在当前终端立即试用，可执行 `source "$HOME/agent-run-sh/shell/r.sh"`。安装后请保留克隆目录，配置会直接加载其中的脚本。
 
+- `r inspect [文件]` 静态扫描文件，默认读取当前目录的 `run.sh`。也可运行 `bash "$HOME/agent-run-sh/shell/inspect.sh" ./run.sh`。
+- `r -p deploy` 或 `r pause deploy` 在运行前确认。只在第一位识别确认参数。
 - `r gen` 在当前目录生成 `run.sh`，已有文件不会被覆盖。
 - `r update` 用本机安装的模板更新当前项目的框架。
 - `r` 查看当前项目帮助，`r <命令>` 执行命令。若项目也有 `gen` 或 `update`，用 `./run.sh gen` 或 `./run.sh update` 调用项目自己的命令。
@@ -154,7 +165,7 @@ cmd_check_app() { # ca -> 检查 Bash 语法并打印收到的参数。
 
 ## 升级旧项目
 
-本仓库原名 **fast_cmd_bash**。新版 `./run.sh` 不再自动执行模糊匹配，升级前请先把 CI 和自动化脚本中的缩写替换为完整命令名或明确别名。
+升级前先改调用方。把 `./run.sh --target prod build -- --force` 改为 `./run.sh --target=prod build --force`。检查读取全局变量的业务函数，将默认值选项移到命令前。删掉项目代码中为旧解析器插入的 `--`。自动化使用完整命令名并按六列表头读取清单。原本依赖启动器确认的操作需显式改用交互入口或在业务中自行确认。
 
 加载终端入口并确认工作区干净后，在项目根目录执行：
 

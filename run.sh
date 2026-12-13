@@ -2,11 +2,14 @@
 
 # run-sh: shortcut-v1
 # run-sh: project-first
-# Bump shortcut-v1 if the command index or shell/fuzzy.sh resolver contract changes.
-# Bash 4+ | ./run.sh help | ./run.sh --list --tsv
-# Add cmd_<name>() below the AI insert marker. Use # description or # alias -> description.
-# Use --flag=value for defaults and -- before options for the command.
-# Routes take the full path and raw arguments. Longest handler prefix wins.
+# run-sh: argv-v2
+# Agents: ./run.sh --list --tsv [filter] lists commands, handlers and routes.
+# Columns: type, name, alias, line, invocation, description. Replace NAME or PATH.
+# ./run.sh --target=prod --flag --no-cache build --force
+# Leading --key=value sets a default, --flag sets true and --no-flag sets false.
+# After the command every argument is literal, including --, -p and pause. No separator needed.
+# Add cmd_<name>() at the AI insert marker. Use # description or # alias -> description.
+# Validate with ./run.sh --check. From a trusted copy, ./run.sh --inspect FILE reads FILE as text.
 # Edit only the project sections between OS-specific setup and Launcher internals.
 
 RUN_SH_MIN_BASH_MAJOR=4
@@ -53,6 +56,14 @@ add_path_route() {
     RUN_PATH_ROUTE_FUNCS+=("$2")
 }
 
+# Discovery skips project setup. Sourcing as a library still loads project functions.
+_rs_discover=no
+if [[ ${BASH_SOURCE[0]} == "$0" && ( ! -L $cur_path || $cur_filename == run.sh ) ]]; then
+    case ${1:-help} in
+        -p|pause|help|--help|--list|--check|--inspect) _rs_discover=yes ;;
+    esac
+fi
+if [[ $_rs_discover == no ]]; then
 # --- OS-specific setup ---
 is_mac=false
 OPEN='xdg-open'
@@ -75,6 +86,7 @@ _internal_init_default_params() {
 # --- AI insert: new cmd_* functions below this line ---
 
 # --- Launcher internals ---
+fi
 _internal_resolve_real_path() {
     local file=$1 link
     while [[ -L $file ]]; do
@@ -85,87 +97,122 @@ _internal_resolve_real_path() {
     printf '%s\n' "$file"
 }
 
-select_yes_or_no() {
-    local tip="$*" input=''
-    echo "${tip:+$tip }Are you sure you want to continue? [y/N]" >&2
-    read -r input || input=''
-    case $input in
-        [yY][eE][sS]|[yY]) echo yes ;;
-        *) echo no ;;
-    esac
-}
-
 # --- Source Scan ---
+# Use only literal declarations. Never evaluate text taken from the inspected file.
 _internal_scan_script_index() {
-    # Keep empty fields distinct. Prefer inline comments, then next, then previous.
-    awk -v OFS="$RUN_SH_FIELD_SEP" '
-        { lines[NR] = $0 }
-        END {
-            for (i = 1; i <= NR; i++) {
-                name = lines[i]
-                if (name !~ /^[[:space:]]*(cmd_[A-Za-z0-9_]+|run_[A-Za-z0-9_]+_handler)[[:space:]]*\(\)/) continue
-                sub(/^[[:space:]]*/, "", name)
-                sub(/[[:space:]]*\(.*/, "", name)
-                kind = (name ~ /^cmd_/) ? "cmd" : "handler"
-                sub(/^(cmd_|run_)/, "", name)
-                if (kind == "handler") sub(/_handler$/, "", name)
-
-                text = lines[i]
-                if (text ~ /#/) sub(/.*#/, "", text)
-                else {
-                    text = lines[i+1] ~ /^[[:space:]]*#/ ? lines[i+1] : lines[i-1]
-                    if (text ~ /^# --- .* ---$/ || !sub(/^[[:space:]]*#/, "", text)) text = ""
-                }
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", text)
-                alias = ""
-                if (match(text, / *-> */)) {
-                    if (kind == "cmd") alias = substr(text, 1, RSTART-1)
-                    text = substr(text, RSTART+RLENGTH)
-                }
-                print kind, name, alias, text
+    local mode=${1:-index} file=${2:-$cur_path}
+    [[ -f $file && -r $file ]] || { echo "Cannot read: $file" >&2; return 1; }
+    RUN_FILTER=${3:-} awk -v mode="$mode" -v sep="$RUN_SH_FIELD_SEP" -v discover="$_rs_discover" '
+        function error(msg) { print "Error: " msg > "/dev/stderr"; failed=1 }
+        function literal(word,    quote) {
+            quote=substr(word,1,1)
+            if ((quote=="\"" || quote=="\047") && substr(word,length(word))==quote)
+                return substr(word,2,length(word)-2)
+            return word
+        }
+        function emit(kind,name,alias,line,call,text) {
+            if (mode=="index") {
+                print kind,name,alias,text
+                return
+            }
+            if (kind=="cmd" && name=="help") return
+            if (kind=="handler") name=name "_"
+            if (kind=="route") alias=""
+            if (!index(name,filter) && !index(alias,filter)) return
+            gsub(/[[:cntrl:]]/, " ", text)
+            gsub(/[[:cntrl:]]/, " ", alias)
+            if (mode=="list") {
+                print (kind=="cmd" ? "command" : kind),name,alias,line,"./run.sh " call,text
             }
         }
-    ' "$cur_path"
+        BEGIN {
+            filter=ENVIRON["RUN_FILTER"]
+            OFS=(mode=="index" ? sep : "\t")
+            if (mode=="list") print "type","name","alias","line","invocation","description"
+        }
+        { lines[NR]=$0 }
+        /^[[:space:]]*[a-zA-Z_][a-zA-Z_0-9]*[[:space:]]*\(\)/ {
+            fn=$0
+            sub(/^[[:space:]]*/, "", fn)
+            sub(/[[:space:]]*\(.*/, "", fn)
+            defined[fn]=1
+            if (fn ~ /^(cmd_[A-Za-z0-9_]+|run_[A-Za-z0-9_]+_handler)$/) functions[NR]=fn
+        }
+        END {
+            for (i=1; i<=NR; i++) {
+                if (discover=="yes" && lines[i] ~ /^[[:space:]]*add_path_route[[:space:]]+/) {
+                    split(lines[i],fields," ")
+                    path=literal(fields[2]); target=literal(fields[3])
+                    if (path !~ /^[A-Za-z0-9_.\/+@-]+$/ || target !~ /^[A-Za-z_][A-Za-z0-9_]*$/) {
+                        print "Warning: unresolved route at line " i > "/dev/stderr"
+                        continue
+                    }
+                    if (mode=="check" && (path !~ /\/$/ || !(target in defined)))
+                        error("invalid route " path " -> " target " at line " i)
+                    text=lines[i]
+                    if (!sub(/^[^#]*#[[:space:]]*/, "", text)) text=target
+                    emit("route",path,target,i,path "PATH",text)
+                    routes++
+                    continue
+                }
+                if (!(i in functions)) continue
+                name=functions[i]
+                kind=(name ~ /^cmd_/ ? "cmd" : "handler")
+                sub(/^(cmd_|run_)/, "", name)
+                if (kind=="handler") sub(/_handler$/, "", name)
+                text=lines[i]
+                if (text ~ /#/) sub(/.*#/, "", text)
+                else {
+                    text=lines[i+1] ~ /^[[:space:]]*#/ ? lines[i+1] : lines[i-1]
+                    if (text ~ /^# --- .* ---$/ || !sub(/^[[:space:]]*#/, "", text)) text=""
+                }
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", text)
+                alias=""
+                if (match(text, / *-> */)) {
+                    if (kind=="cmd") alias=substr(text,1,RSTART-1)
+                    text=substr(text,RSTART+RLENGTH)
+                }
+                if (kind=="cmd") {
+                    if (names[name]++) error("duplicate command name \047" name "\047")
+                    if (alias!="") {
+                        if ("cmd_" alias in defined) error("alias \047" alias "\047 for cmd_" name " conflicts with command name cmd_" alias)
+                        if (aliases[alias]++) error("duplicate alias \047" alias "\047")
+                    }
+                    if (name!="help") commands++
+                } else handlers++
+                emit(kind,name,alias,i,name (kind=="handler" ? "_NAME" : ""),text)
+            }
+            if (failed) exit 1
+            if (mode=="check") printf "OK: %d commands, %d handlers, %d routes\n",commands,handlers,routes
+        }
+    ' < "$file"
 }
 
 _internal_load_scan_data() {
     [[ $_run_index_ready == yes ]] && return 0
-    local data kind name alias comment owner
+    local data kind name alias comment
     data=$(_internal_scan_script_index) || return 1
     CMD_NAMES=()
     CMD_LOOKUP=()
     HANDLER_PREFIXES=()
     while IFS="$RUN_SH_FIELD_SEP" read -r kind name alias comment; do
         [[ -n $name ]] || continue
+        if [[ $kind == route ]]; then
+            RUN_PATH_ROUTE_PREFIXES+=("$name")
+            RUN_PATH_ROUTE_FUNCS+=("$alias")
+            continue
+        fi
         if [[ $kind == handler ]]; then
             HANDLER_PREFIXES+=("$name")
             HANDLER_COMMENT_BY_NAME["${name}_…"]=$comment
             continue
         fi
-        if [[ -n ${CMD_LOOKUP[$name]:-} ]]; then
-            echo "Error: duplicate command name '$name'." >&2
-            return 1
-        fi
         CMD_NAMES+=("$name")
         CMD_LOOKUP["$name"]=$name
         CMD_ALIAS_BY_NAME["$name"]=$alias
         CMD_COMMENT_BY_NAME["$name"]=$comment
+        if [[ -n $alias ]]; then CMD_LOOKUP["$alias"]=$name; fi
     done <<< "$data"
-
-    # Resolve aliases only after every canonical name is known.
-    for name in "${CMD_NAMES[@]}"; do
-        alias=${CMD_ALIAS_BY_NAME[$name]}
-        [[ -n $alias ]] || continue
-        owner=${CMD_LOOKUP[$alias]:-}
-        if [[ $owner == "$alias" ]]; then
-            echo "Error: alias '$alias' for cmd_$name conflicts with command name cmd_$alias." >&2
-            return 1
-        elif [[ -n $owner ]]; then
-            echo "Error: duplicate alias '$alias': cmd_$owner and cmd_$name." >&2
-            return 1
-        fi
-        CMD_LOOKUP["$alias"]=$name
-    done
     _run_index_ready=yes
 }
 
@@ -193,15 +240,11 @@ _internal_has_function() {
 
 _internal_run_cmd_by_name() {
     local cmd_name=$1
-    if [[ $2 == yes && $(select_yes_or_no) != yes ]]; then
-        echo 'Execution cancelled by user.' >&2
-        return 1
-    fi
     if ! _internal_has_function "cmd_$cmd_name"; then
         echo "Error: Command function cmd_$cmd_name not found." >&2
         return 1
     fi
-    "cmd_$cmd_name" "${@:3}"
+    "cmd_$cmd_name" "${@:2}"
 }
 
 cmd_help() { # List project commands, handlers and routes.
@@ -233,11 +276,10 @@ cmd_help() { # List project commands, handlers and routes.
     cat <<USAGE
 
 Usage notes:
-  Commands:  ./${cur_filename} --list --tsv [filter]  # name, alias, description
-  Validate:  ./${cur_filename} --check
-  Defaults:  ./${cur_filename} --target=prod <cmd>  # --flag=true or --no-flag
-  End flags: ./${cur_filename} <cmd> -- <args...>
-  Pause:     ./${cur_filename} -p <cmd>          # confirm cmd_* only
+  Discover: ./${cur_filename} --list --tsv [filter]   # NAME and PATH are placeholders
+  Validate: ./${cur_filename} --check
+  Defaults: ./${cur_filename} --target=prod --flag --no-cache <command>
+  Forward:  ./${cur_filename} <command> --tool-option   # all trailing arguments are literal
 USAGE
 }
 
@@ -262,89 +304,44 @@ _internal_find_path_route_func() {
 }
 
 run_main() {
+    case ${1:-help} in
+        --inspect)
+            [[ $# == 2 ]] || { echo "Usage: ./$cur_filename --inspect FILE" >&2; return 2; }
+            _internal_scan_script_index list "$2"; return ;;
+        --list)
+            shift
+            [[ ${1:-} != --tsv ]] || shift
+            (( $# <= 1 )) || { echo "Usage: ./$cur_filename --list --tsv [filter]" >&2; return 2; }
+            _internal_scan_script_index list "$cur_path" "${1:-}"; return ;;
+        --check)
+            (( $# == 1 )) || return 2
+            bash -n "$cur_path" && _internal_scan_script_index check; return ;;
+        --help) cmd_help --help; return ;;
+        help) cmd_help; return ;;
+    esac
     _internal_load_scan_data || return 1
-    if [[ $# == 1 && $1 == --help ]]; then cmd_help --help; return; fi
-    if [[ $# == 1 && $1 == --check ]]; then
-        bash -n "$cur_path" || return 1
-        local fn
-        for fn in "${CMD_NAMES[@]/#/cmd_}" "${RUN_PATH_ROUTE_FUNCS[@]}"; do
-            _internal_has_function "$fn" || { echo "Missing function: $fn" >&2; return 1; }
-        done
-        for fn in "${HANDLER_PREFIXES[@]}"; do
-            _internal_has_function "run_${fn}_handler" || { echo "Missing handler: $fn" >&2; return 1; }
-        done
-        printf 'OK: %d commands, %d handlers, %d routes\n' "$(( ${#CMD_NAMES[@]} - 1 ))" "${#HANDLER_PREFIXES[@]}" "${#RUN_PATH_ROUTE_FUNCS[@]}"
-        return 0
-    fi
-    if [[ ( $# == 2 || $# == 3 ) && $1 == --list && $2 == --tsv ]]; then
-        local item description
-        for item in "${CMD_NAMES[@]}"; do
-            [[ $item == help ]] && continue
-            [[ $item == *"${3:-}"* || ${CMD_ALIAS_BY_NAME[$item]} == *"${3:-}"* ]] || continue
-            description=${CMD_COMMENT_BY_NAME[$item]}
-            printf '%s\t%s\t%s\n' "$item" "${CMD_ALIAS_BY_NAME[$item]}" "${description//$'\t'/ }"
-        done
-        return 0
-    fi
-    if (( $# == 0 )); then cmd_help; return; fi
-
-    # Parse defaults once. A routed path owns every subsequent argument.
-    local -a _rs_args=() _rs_names=() _rs_values=()
-    local _rs_arg _rs_name _rs_value _rs_i _rs_prefix _rs_route='' _rs_pause=no
+    local _rs_name _rs_value _rs_prefix _rs_route=''
     while (( $# )); do
-        _rs_arg=$1
-        shift
-        case $_rs_arg in
-            -p|pause) _rs_pause=yes; continue ;;
-            --) _rs_args+=("$@"); break ;;
-            --*=*)
-                _rs_name=${_rs_arg%%=*}
-                _rs_name=${_rs_name#--}
-                _rs_value=${_rs_arg#*=}
-                ;;
-            --no-*) _rs_name=${_rs_arg#--no-}; _rs_value=false ;;
-            --*)
-                _rs_name=${_rs_arg#--}
-                _rs_value=true
-                while (( $# )) && [[ $1 == -p || $1 == pause ]]; do
-                    _rs_pause=yes
-                    shift
-                done
-                if (( $# )) && [[ $1 != --* ]]; then
-                    _rs_value=$1
-                    shift
-                fi
-                ;;
-            *)
-                if (( ! ${#_rs_args[@]} )) && [[ $_rs_arg == */* ]] &&
-                   _rs_route=$(_internal_find_path_route_func "$_rs_arg"); then
-                    _rs_args=("$_rs_arg" "$@")
-                    break
-                fi
-                _rs_args+=("$_rs_arg")
-                continue
-                ;;
+        case $1 in
+            --) shift; break ;;
+            -p|pause) echo "Interactive confirmation is not available in direct calls." >&2; return 2 ;;
+            --*=*) _rs_name=${1%%=*}; _rs_name=${_rs_name#--}; _rs_value=${1#*=} ;;
+            --no-*) _rs_name=${1#--no-}; _rs_value=false ;;
+            --*) _rs_name=${1#--}; _rs_value=true ;;
+            *) break ;;
         esac
         _rs_name=${_rs_name//-/_}
-        if [[ ! $_rs_name =~ ^[A-Za-z_][A-Za-z0-9_]*$ || $_rs_name == _rs_* ]]; then
-            echo "Error: invalid default arg name: $_rs_name" >&2
-            return 1
-        fi
-        _rs_names+=("$_rs_name")
-        _rs_values+=("$_rs_value")
-    done
-
-    for _rs_i in "${!_rs_names[@]}"; do
-        _rs_name=${_rs_names[_rs_i]}
-        _rs_value=${_rs_values[_rs_i]}
-        if [[ -z $_rs_route ]] && { [[ $_rs_name == cmd_* ]] || _internal_find_handler_prefix "$_rs_name" >/dev/null; }; then
-            echo "Error: reserved default arg name: $_rs_name" >&2
+        if [[ ! $_rs_name =~ ^[A-Za-z_][A-Za-z0-9_]*$ || $_rs_name == _rs_* || $_rs_name == cmd_* ]] ||
+           _internal_find_handler_prefix "$_rs_name" >/dev/null; then
+            echo "Error: invalid or reserved default arg name: $_rs_name" >&2
             return 1
         fi
         printf -v "$_rs_name" '%s' "$_rs_value" || return 1
+        shift
     done
     _internal_init_default_params
-    set -- "${_rs_args[@]}"
+    if (( $# == 0 )); then cmd_help; return; fi
+    if [[ $1 == */* ]]; then _rs_route=$(_internal_find_path_route_func "$1") || _rs_route=''; fi
     if [[ -n $_rs_route ]]; then
         if ! _internal_has_function "$_rs_route"; then
             echo "Error: Path route function '$_rs_route' not found." >&2
@@ -353,13 +350,10 @@ run_main() {
         "$_rs_route" "$@"
         return $?
     fi
-    if (( $# == 0 )); then cmd_help; return; fi
-
-    local _rs_cmd=${1#cmd_} _rs_match _rs_status
-    _rs_cmd=${_rs_cmd:-help}
+    local _rs_cmd=$1 _rs_match _rs_status
     shift
     if [[ -n ${CMD_LOOKUP[$_rs_cmd]:-} ]]; then
-        _internal_run_cmd_by_name "${CMD_LOOKUP[$_rs_cmd]}" "$_rs_pause" "$@"
+        _internal_run_cmd_by_name "${CMD_LOOKUP[$_rs_cmd]}" "$@"
         return $?
     fi
     if _rs_prefix=$(_internal_find_handler_prefix "$_rs_cmd") &&
@@ -371,7 +365,7 @@ run_main() {
     # shortcut-v1: 0 prints a canonical name, 1 means ambiguity, 2 means no match.
     if [[ ${_RUN_SH_SHORTCUT_V1:-} == 1 ]] && _internal_has_function _run_sh_resolve_shortcut; then
         if _rs_match=$(_run_sh_resolve_shortcut "$_rs_cmd"); then
-            _internal_run_cmd_by_name "$_rs_match" "$_rs_pause" "$@"
+            _internal_run_cmd_by_name "$_rs_match" "$@"
             return $?
         else
             _rs_status=$?

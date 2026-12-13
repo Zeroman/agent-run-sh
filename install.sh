@@ -53,7 +53,7 @@ if [[ $action == install ]]; then
         echo 'Put Bash 4+ on PATH before installing.' >&2
         exit 1
     fi
-    if [[ ! -r $root/shell/r.sh || ! -r $root/shell/manage.sh || ! -r $root/shell/fuzzy.sh || ! -x $root/run.sh ]]; then
+    if [[ ! -r $root/shell/r.sh || ! -r $root/shell/inspect.sh || ! -r $root/shell/manage.sh || ! -r $root/shell/fuzzy.sh || ! -x $root/run.sh ]]; then
         echo 'Run install.sh from a complete agent-run-sh checkout.' >&2
         exit 1
     fi

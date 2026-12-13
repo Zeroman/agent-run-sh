@@ -103,7 +103,7 @@ if [[ $help_output == *"Usage notes:"* || $help_output == *"  help "* ]]; then
     failed=1
 fi
 full=$(run_main --help)
-[[ $full == *"Usage notes:"* && $full == *"End flags:"* && $full != *"Symlink:"* ]] || failed=1
+[[ $full == *"Usage notes:"* && $full == *"Forward:"* && $full != *"Symlink:"* ]] || failed=1
 
 if [[ $failed -ne 0 ]]; then
     exit 1

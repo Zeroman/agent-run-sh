@@ -46,14 +46,14 @@ grep -q 'not found' err
     [[ ! -s out ]]
     grep -q 'not found' err
 )
-[[ $(./run.sh ba -- -p pause) == $'<-p>\n<pause>' ]]
-[[ $(./run.sh test_x -- pause a) == 'x pause a' ]]
+[[ $(./run.sh ba -p pause) == $'<-p>\n<pause>' ]]
+[[ $(./run.sh test_x pause a) == 'x pause a' ]]
 [[ $(./run.sh tests/foo -p plug pause) == 'run_pytest tests/foo -p plug pause' ]]
-./run.sh --list --tsv > commands
+./run.sh --list --tsv | cut -f2,3,6 > commands
 grep -Fx $'build_app\tba\tBuild app' commands
 grep -Fx $'show_env\t\tShow environment' commands
 grep -Fx $'build_all\t\t' commands
-[[ $(r --target prod she) == prod ]]
+[[ $(r --target=prod she) == prod ]]
 [[ $(r) == "$(./run.sh help)" ]]
 [[ $(r bap 'a b' '' '*') == $'<a b>\n<>\n<*>' ]]
 [[ $(r ba exact) == '<exact>' ]]

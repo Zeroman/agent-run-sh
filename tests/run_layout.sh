@@ -7,7 +7,7 @@ cd "$tmp"
 source "$root/shell/r.sh"
 r gen
 unset target target_dir
-[[ -z $(./run.sh --list --tsv) ]]
+[[ $(./run.sh --list --tsv | wc -l) -eq 1 ]]
 [[ $(./run.sh --check) == 'OK: 0 commands, 0 handlers, 0 routes' ]]
 awk '/^# --- Launcher internals ---$/ {
     print "cmd_probe() { echo \"${target-unset} ${target_dir-unset}\"; }"
@@ -16,7 +16,7 @@ awk '/^# --- Launcher internals ---$/ {
 cat fixture > run.sh
 [[ $(./run.sh probe) == 'unset unset' ]]
 [[ $(./run.sh --target=prod probe) == 'prod unset' ]]
-[[ $(./run.sh --list --tsv help) == $'helpful\t\t' ]]
+[[ $(./run.sh --list --tsv help | tail -n +2 | cut -f2,3,6) == $'helpful\t\t' ]]
 [[ $(./run.sh --check) == 'OK: 2 commands, 0 handlers, 0 routes' ]]
 r update
 cmp fixture run.sh
