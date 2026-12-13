@@ -1,55 +1,126 @@
-# run.sh
+# agent-run-sh
 
-项目只需一个可执行的 `run.sh` 和 Bash 4+。在项目目录中运行本仓库的
-`/path/to/run_sh/run.sh gen` 生成脚本。将下列函数放在 AI insert 标记后、入口前。
+[简体中文](README.zh-CN.md) · [Interactive shortcuts](#interactive-shortcuts) · [Upgrading](#upgrading)
+
+Give coding agents, CI and teammates one place to find and run project commands.
+Each project keeps a single executable `run.sh`. A Bash function defines the command,
+and its comment supplies the help text. There is no separate command registry.
 
 ```bash
-cmd_build_app() { # ba -> Build app
-    pnpm build "$@"
+./run.sh --list --tsv      # Discover commands without reading the whole script
+./run.sh check_app         # Run an exact command
+./run.sh check_app -- -p   # Pass -p to the command
+```
+
+Direct calls never guess a command from a partial name. In your terminal, the
+optional `r` wrapper can resolve a shortcut like `r cap` to `check_app`.
+
+## Quick start
+
+Use Bash 4+ on your PATH, awk and standard Unix utilities. On macOS, check
+`bash --version` because the system Bash may be too old. Run these commands
+from the root of a project you trust.
+
+```bash
+git clone https://github.com/Zeroman/agent-run-sh.git "$HOME/agent-run-sh"
+"$HOME/agent-run-sh/run.sh" gen
+```
+
+`gen` creates `./run.sh` and leaves an existing file alone. In the generated
+file, add this function below the **AI insert** marker near the end, before
+**Script Entrypoint**.
+
+```bash
+cmd_check_app() { # ca -> Check Bash syntax and print forwarded arguments.
+    bash -n ./run.sh || return 1
+    printf 'Syntax OK\n'
+    for arg in "$@"; do printf 'arg=<%s>\n' "$arg"; done
 }
 ```
 
-## 项目和自动化
-
-```bash
-./run.sh help
-./run.sh --list --tsv
-./run.sh build_app
-./run.sh ba
+```console
+$ ./run.sh check_app -- -p "two words"
+Running cmd_check_app...
+Syntax OK
+arg=<-p>
+arg=<two words>
 ```
 
-TSV 只列普通命令，每行依次为命令名、别名、说明，无表头，缺失字段留空。
-路径路由与前缀处理器见 help。直接调用保留精确名称、别名、路径路由和
-前缀处理器。未命中的命令返回非零退出码。Agent 和 CI 应使用完整命令名。
+`./run.sh ca` invokes the same function. Drop `ca ->` for a command without
+an alias. Keep command names and aliases unique. Commit the generated script
+with your project. Teammates do not need this repository to run it.
 
-路径路由会原样转发路径后的全部参数，例如 `./run.sh tests/foo -p plug`。
-普通命令和前缀处理器使用 `--` 结束参数解析，例如 `./run.sh test_x -- -p plug`。
-在分隔符之前，启动器会移除 `-p` 和 `pause`，仅普通命令会要求执行前确认。
-布尔参数建议写成 `--flag=true`，因为 `--flag hello` 会把 hello 当成值。
+## Instructions for coding agents
 
-## 终端快捷调用
+You can put this in your project's `AGENTS.md`.
 
-在 ~/.zshrc 或 ~/.bashrc 中加载一次，路径换成本仓库的实际位置。
-
-```bash
-source /path/to/run_sh/shell/r.sh
+```text
+Run project commands from the repository root.
+Use ./run.sh --list --tsv to discover commands and ./run.sh help for routes.
+Use full command names. Put -- before flags intended for the underlying tool.
+Edit existing cmd_<name>() functions in place. Add new ones at the AI insert
+marker near EOF. Check edits with bash -n run.sh and ./run.sh help.
 ```
 
-进入包含新版 run.sh 的项目，运行 `r bap` 即可匹配 `build_app`。
-优先使用项目原有的路径、精确命令、别名和处理器。只有唯一的模糊候选会
-自动执行。多个候选会列出并返回失败，终端中会高亮匹配部分。缩写按下划线分段匹配各段前缀，
-允许跳过中间的段。新增或删除命令可能改变缩写结果。
+The TSV listing contains one row per ordinary command, without a header.
+The columns are **name**, **alias**, **description**. Empty fields stay empty.
+Split on literal tabs. Help and discovery execute the script's top-level setup,
+so inspect unfamiliar projects before running them.
 
-`r` 与 `run_shortcut` 等价。zsh 内置的历史重放命令可用 `builtin r` 调用。
-如需保留原来的 r，在加载后执行 `unfunction r` 并使用 `run_shortcut`。
+## Dispatch and arguments
 
-快捷入口在独立 Bash 进程中加载公共匹配器和项目脚本，复用同一份命令索引。
-仅在可信项目中运行。没有 shortcut-v1 标记的旧脚本直接按原方式执行，
-其模糊行为取决于旧版本。项目脚本无需安装公共匹配器即可直接使用。
+| Invocation | Behavior |
+| --- | --- |
+| `./run.sh help` | Show commands, prefix handlers and path routes. |
+| `./run.sh --target=prod check_app` | Set the Bash variable `target` before the command runs. |
+| `./run.sh check_app -- --verbose -p` | Forward both flags unchanged. |
+| `./run.sh test_unit -- -k smoke` | The sample `run_test_handler` receives `unit -k smoke`. |
+| `./run.sh tests/foo -p plug` | The sample path route receives the path and all trailing arguments. |
 
-## 升级已有项目
+A registered path wins first, followed by exact names or aliases and then
+prefix handlers. The longest matching path or handler prefix wins. Unknown
+commands return a nonzero status. The template includes demo routes and
+handlers. Review them before use, particularly `dc_`, which calls Docker.
 
-升级前检查 CI、文档和其他脚本中的缩写调用，替换为完整命令或明确别名。
-在目标项目目录运行 `/path/to/run_sh/run.sh update` 会改写项目的公共框架。
-检查版本控制差异，并运行 `bash -n run.sh` 和 `./run.sh help`。
-升级后 `./run.sh` 不再自动执行模糊匹配，交互缩写请用 `r`。
+Use `--flag=true` for booleans. A bare `--flag` can consume the next word,
+including a command name. Before `--`, the launcher reserves `-p` and `pause`
+for confirmation on ordinary commands only. After a routed path all arguments
+are forwarded.
+
+## Interactive shortcuts
+
+Add this line to `~/.bashrc` or `~/.zshrc` and load it in your current shell.
+
+```bash
+source "$HOME/agent-run-sh/shell/r.sh"
+```
+
+From the project root, try `r cap`. The matcher uses prefixes of underscore-separated
+segments, so `c` + `ap` matches `check_app`. It runs only after normal dispatch
+misses. One match runs immediately. Multiple matches are listed on stderr and
+return a failure status. Adding commands can change which shortcuts match.
+
+The wrapper loads the project in a separate Bash process. Scripts without the
+`shortcut-v1` header run directly with their original behavior. In zsh, `r`
+shadows history replay. Use `builtin r` for that, or run `unfunction r` after
+loading the wrapper and use `run_shortcut` instead.
+
+## Upgrading
+
+Formerly **fast_cmd_bash**. Replace partial names in automation with full
+commands or explicit aliases before upgrading. Direct `./run.sh` calls no
+longer perform fuzzy matching.
+
+Start with a clean working tree. For a generated script with compatible section
+markers, run these commands from its project root.
+
+```bash
+git -C "$HOME/agent-run-sh" pull --ff-only
+"$HOME/agent-run-sh/run.sh" update
+git diff -- run.sh
+bash -n run.sh && ./run.sh help
+```
+
+The updater rewrites the launcher and entrypoint. Review the diff before
+committing. For early scripts without recognized markers, generate a fresh
+template in a separate directory and migrate your commands manually.
