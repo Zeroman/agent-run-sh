@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Integration tests for symlink dispatch behaviour.
-# Uses the real run.sh (no modifications) via actual symlinks.
+# Use real symlinks to a template with the example commands.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUN_SH="${ROOT_DIR}/run.sh"
@@ -15,6 +15,14 @@ fi
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
 
+awk -v examples="$ROOT_DIR/examples/commands.sh" '
+    /^# --- Script Entrypoint ---$/ {
+        while ((getline example < examples) > 0) print example
+    }
+    { print }
+' "$RUN_SH" > "$tmpdir/run.sh"
+RUN_SH="$tmpdir/run.sh"
+chmod +x "$RUN_SH"
 failed=0
 
 # --- Test 1: symlink matching a command name dispatches to that command ---

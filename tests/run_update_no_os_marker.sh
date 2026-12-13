@@ -17,7 +17,10 @@ target_run_sh="${tmp_dir}/run.sh"
 # Simulate a legacy generated run.sh that predates the OS-specific setup
 # marker (and the body it gates). The next existing structural marker is
 # # --- Path Routes ---, which should become the splice boundary.
-awk '
+awk -v examples="$ROOT_DIR/examples/commands.sh" '
+    /^# --- Script Entrypoint ---$/ {
+        while ((getline example < examples) > 0) print example
+    }
     $0 == "# --- OS-specific setup ---" {
         skip = 1
         next
@@ -40,7 +43,7 @@ fi
 
 (
     cd "$tmp_dir"
-    "$RUN_SH" up >/dev/null
+    bash "$ROOT_DIR/shell/manage.sh" update >/dev/null
 )
 
 if ! awk '$0 == "# --- OS-specific setup ---" { found = 1 } END { exit found ? 0 : 1 }' "$target_run_sh"; then

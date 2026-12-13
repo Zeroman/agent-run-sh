@@ -25,10 +25,10 @@ From the root of a project you trust:
 
 ```bash
 git clone https://github.com/Zeroman/agent-run-sh.git "$HOME/agent-run-sh"
-"$HOME/agent-run-sh/run.sh" gen
+bash "$HOME/agent-run-sh/shell/manage.sh" gen
 ```
 
-`gen` creates `./run.sh` (without overwriting an existing one). The top half of the generated file is the self-contained launcher; for day-to-day work you only edit the **`User-defined Commands`** section near the bottom.
+`gen` creates `./run.sh` (without overwriting an existing one). The generated file is a copy of the standalone [run.sh](run.sh) template. See [example commands](examples/commands.sh). For setup, use `r gen` and `r update` after installing the wrapper, or `bash "$HOME/agent-run-sh/shell/manage.sh" gen` and `bash "$HOME/agent-run-sh/shell/manage.sh" update` without it. For day-to-day work you only edit the **`User-defined Commands`** section near the bottom.
 
 Add a command below the `# --- AI insert` marker (above `# --- Script Entrypoint ---`):
 
@@ -75,15 +75,20 @@ Use full command names. For commands and handlers, put -- before tool flags.
 For path routes, pass flags directly after the path.
 Edit existing cmd_<name>() functions in place. Add new ones below the `# --- AI insert`
 marker near EOF. Default to help-only comments (`# description`); only add `# <alias> ->`
-when a distinct shorter name is needed. Check edits with `bash -n run.sh` and `./run.sh help`.
+when a distinct shorter name is needed. Check edits with `./run.sh --check`.
 ```
 
 **TSV output format**:
 - One row per ordinary command, with no header.
 - Three literal-tab-separated columns: **name**, **alias**, **description** (empty fields stay empty).
 
+Use `./run.sh --list --tsv build` to return only names or aliases containing
+the literal text `build`. Filtering is case-sensitive. No matches produce no rows.
+`./run.sh --check` validates Bash syntax, command and alias conflicts, and registered
+functions without dispatching a project command.
+
 > [!WARNING]
-> Running `./run.sh help` or `./run.sh --list --tsv` executes the script's top-level setup. Inspect unfamiliar repositories before running their `run.sh`.
+> Running `./run.sh --check`, `./run.sh help` or `./run.sh --list --tsv` executes the script's top-level setup. Inspect unfamiliar repositories before running their `run.sh`.
 
 ## Dispatch and arguments
 
@@ -161,7 +166,7 @@ With the interactive wrapper loaded and a clean working tree, run from your proj
 git -C "$HOME/agent-run-sh" pull --ff-only
 r update
 git diff -- run.sh
-bash -n run.sh && ./run.sh help
+./run.sh --check
 ```
 
 `update` rewrites the launcher internals and entrypoint while preserving your project's commands and sections. Review `git diff` before committing. For very old scripts without recognized section markers, generate a fresh `run.sh` in a separate directory and migrate your commands manually.

@@ -42,7 +42,7 @@ fi
 
 (
     cd "$tmp_dir"
-    "$RUN_SH" up >/dev/null
+    bash "$ROOT_DIR/shell/manage.sh" update >/dev/null
 )
 
 for marker in \

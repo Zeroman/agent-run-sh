@@ -5,7 +5,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
-"$root/run.sh" gen
+bash "$root/shell/manage.sh" gen
 sed '/^# --- Script Entrypoint ---$/,$d' run.sh > fixture
 cat >> fixture <<'PROJECT'
 cmd_probe() { # pr -> Print defaults and arguments

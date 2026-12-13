@@ -25,10 +25,10 @@
 
 ```bash
 git clone https://github.com/Zeroman/agent-run-sh.git "$HOME/agent-run-sh"
-"$HOME/agent-run-sh/run.sh" gen
+bash "$HOME/agent-run-sh/shell/manage.sh" gen
 ```
 
-`gen` 会在当前目录生成 `./run.sh`（若文件已存在则不会覆盖）。生成的文件前半段是自包含的启动器框架，日常维护只需关注末尾的 **`User-defined Commands`** 区域。
+`gen` 会在当前目录生成 `./run.sh`（若文件已存在则不会覆盖）。生成的文件是独立模板 [run.sh](run.sh) 的副本，可参考[命令示例](examples/commands.sh)。安装终端入口后用 `r gen` 和 `r update`，未安装时用 `bash "$HOME/agent-run-sh/shell/manage.sh" gen` 或将最后的 `gen` 换为 `update`。日常维护只需关注末尾的 **`User-defined Commands`** 区域。
 
 在 `# --- AI insert` 标记下方（`# --- Script Entrypoint ---` 之前）加入一个命令：
 
@@ -74,15 +74,18 @@ cmd_check_app() { # ca -> 检查 Bash 语法并打印收到的参数。
 普通命令和前缀处理器用 -- 分隔底层参数。路径路由直接在路径后传参。
 修改命令时直接定位 cmd_<name>()，新增命令放在文件末尾 `# --- AI insert` 标记下方。
 默认只写说明注释（`# 说明`），确需更短名称时再加 `# <别名> ->`。
-改完执行 `bash -n run.sh` 和 `./run.sh help`。
+改完执行 `./run.sh --check`。
 ```
 
 **TSV 输出格式**：
 - 每行一个普通命令，无表头。
 - 按制表符分隔三列：**命令名、别名、说明**（缺失字段留空）。
 
+用 `./run.sh --list --tsv build` 筛选命令名或别名包含 `build` 的行。按字面匹配，区分大小写，无匹配时输出为空。
+`./run.sh --check` 会检查 Bash 语法、命令名和别名冲突，以及注册的函数是否存在，不会分派项目命令。
+
 > [!WARNING]
-> 执行 `./run.sh help` 或 `./run.sh --list --tsv` 也会运行脚本的顶层初始化逻辑。遇到陌生仓库时，请先审查 `run.sh` 再执行。
+> 执行 `./run.sh --check`、`./run.sh help` 或 `./run.sh --list --tsv` 也会运行脚本的顶层初始化逻辑。遇到陌生仓库时，请先审查 `run.sh` 再执行。
 
 ## 调用规则
 
@@ -160,7 +163,7 @@ cmd_check_app() { # ca -> 检查 Bash 语法并打印收到的参数。
 git -C "$HOME/agent-run-sh" pull --ff-only
 r update
 git diff -- run.sh
-bash -n run.sh && ./run.sh help
+./run.sh --check
 ```
 
 `update` 会重写公共启动器框架和入口，同时保留项目自定义命令与分段。提交前请用 `git diff` 检查差异。早期脚本若缺少可识别的分段标记，请先在其他目录生成新模板，再手动迁移项目命令。

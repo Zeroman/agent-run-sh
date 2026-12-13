@@ -22,8 +22,11 @@ target_run_sh="${tmp_dir}/run.sh"
 # old entrypoint. Also strip run_entrypoint() so update must re-inject it
 # via the launcher prefix splice (not only the EOF call site).
 {
-    awk '
-        $0 == "# --- Script Entrypoint ---" { exit }
+    awk -v examples="$ROOT_DIR/examples/commands.sh" '
+        $0 == "# --- Script Entrypoint ---" {
+            while ((getline example < examples) > 0) print example
+            exit
+        }
         /^run_entrypoint\(\) \{/ { skip_ep = 1; next }
         skip_ep {
             if ($0 == "}") { skip_ep = 0 }
@@ -53,13 +56,13 @@ fi
 # Run update.
 (
     cd "$tmp_dir"
-    "$RUN_SH" up >/dev/null 2>first.log
+    bash "$ROOT_DIR/shell/manage.sh" update >/dev/null 2>first.log
     grep -q '^Migration:' first.log
     grep -Fxq '# run-sh: shortcut-v1' run.sh
     source "$ROOT_DIR/shell/r.sh"
     if ./run.sh hell >/dev/null 2>&1; then exit 1; fi
     [[ $(r hell) == hello ]]
-    "$RUN_SH" up >/dev/null 2>second.log
+    bash "$ROOT_DIR/shell/manage.sh" update >/dev/null 2>second.log
     if grep -q '^Migration:' second.log; then exit 1; fi
 )
 

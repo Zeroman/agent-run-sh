@@ -16,6 +16,8 @@ trap 'rm -f "$tmp_run_copy"' EXIT
 # commands whose alias/comment contain '@'.
 {
     awk '$0 != "run_entrypoint \"$@\"" && $0 != "run_main \"$@\""' "$RUN_SH"
+    echo 'run_test_handler() { :; }'
+    echo 'add_path_route tests/ run_test_handler'
     printf '\ncmd_at_fields() { # at@alias -> contact user@example.com\n'
     printf '    echo "cmd_at_fields"\n'
     printf '}\n'

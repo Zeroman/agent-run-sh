@@ -36,7 +36,7 @@ function r() {
                 echo "Usage: r $1 (use ./run.sh $1 for a project command)" >&2
                 return 2
             fi
-            "$_run_sh_shell_dir/../run.sh" "$1"
+            command bash "$_run_sh_shell_dir/manage.sh" "$1"
             return $?
             ;;
     esac

@@ -30,8 +30,14 @@ cur_path="${BASH_SOURCE[0]}"
 if [[ "$cur_path" != */* && ! -f "$cur_path" ]]; then
     cur_path="$(command -v "$cur_path")"
 fi
-cur_workdir=$(CDPATH= cd -- "$(dirname "$cur_path")" && pwd -L)
-cur_filename=$(basename "$cur_path")
+[[ $cur_path == */* ]] || cur_path="./$cur_path"
+cur_filename=${cur_path##*/}
+cur_workdir=${cur_path%/*}
+if [[ $cur_workdir == . ]]; then
+    cur_workdir=$PWD
+else
+    cur_workdir=$(CDPATH= cd -- "${cur_workdir:-/}" && pwd -L) || exit 1
+fi
 cur_path="${cur_workdir}/${cur_filename}"
 
 # Cached command index shared with the optional shortcut-v1 wrapper.
@@ -43,57 +49,31 @@ declare -a RUN_PATH_ROUTE_PREFIXES=() RUN_PATH_ROUTE_FUNCS=()
 _run_index_ready=no
 
 add_path_route() {
-    local prefix="$1"
-    local func="$2"
-
-    if [[ -z "$prefix" || -z "$func" ]]; then
-        echo "add_path_route requires a path prefix and function name." >&2
+    if [[ ${1:-} != */ || -z ${2:-} ]]; then
+        echo 'add_path_route requires a prefix ending in / and a function name.' >&2
         return 1
     fi
-    if [[ "$prefix" != */ ]]; then
-        echo "add_path_route prefix must end with '/': $prefix" >&2
-        return 1
-    fi
-
-    RUN_PATH_ROUTE_PREFIXES+=("$prefix")
-    RUN_PATH_ROUTE_FUNCS+=("$func")
+    RUN_PATH_ROUTE_PREFIXES+=("$1")
+    RUN_PATH_ROUTE_FUNCS+=("$2")
 }
 
 _internal_resolve_real_path() {
-    # Follow symlink chains to return the canonical path of the file.
-    local file="$1"
-    local dir link
-    while [[ -L "$file" ]]; do
-        dir="$(cd "$(dirname "$file")" && pwd -P)"
-        link="$(readlink "$file")"
-        if [[ "$link" == /* ]]; then
-            file="$link"
-        else
-            file="$dir/$link"
-        fi
+    local file=$1 link
+    while [[ -L $file ]]; do
+        link=$(readlink "$file") || return 1
+        [[ $link == /* ]] || link="${file%/*}/$link"
+        file=$link
     done
     printf '%s\n' "$file"
 }
 
 select_yes_or_no() {
-    local tip="$*"
-    # if tip is not empty, add space
-    if [[ -n "$tip" ]]; then
-        tip="$tip "
-    fi
-    echo "${tip}Are you sure you want to continue? [Y/n]" >&2
-    read -r input
-    case "$input" in
-    [yY][eE][sS] | [yY])
-        echo "yes"
-        ;;
-    [nN][oO] | [nN])
-        echo "no"
-        ;;
-    *)
-        echo "Invalid input: $input" >&2
-        echo "no"
-        ;;
+    local tip="$*" input=''
+    echo "${tip:+$tip }Are you sure you want to continue? [y/N]" >&2
+    read -r input || input=''
+    case $input in
+        [yY][eE][sS]|[yY]) echo yes ;;
+        *) echo no ;;
     esac
 }
 
@@ -172,35 +152,21 @@ _internal_load_scan_data() {
 }
 
 find_exact_cmd() {
-    local cmd="$1"
-    local resolved
-
     _internal_load_scan_data || return 1
-    resolved="${CMD_LOOKUP[$cmd]:-}"
-    if [[ -n "$resolved" ]]; then
-        echo "$resolved"
-        return 0
-    fi
-
-    return 2 # No command found
+    [[ -n ${CMD_LOOKUP[$1]:-} ]] || return 2
+    printf '%s\n' "${CMD_LOOKUP[$1]}"
 }
 
 _internal_find_handler_prefix() {
-    local cmd_name="$1"
-    local prefix
-    local best_prefix=""
-
+    local prefix best=''
     _internal_load_scan_data || return 1
     for prefix in "${HANDLER_PREFIXES[@]}"; do
-        if [[ "$cmd_name" == "$prefix" || "$cmd_name" == "${prefix}_"* ]]; then
-            if (( ${#prefix} > ${#best_prefix} )); then
-                best_prefix="$prefix"
-            fi
+        if [[ $1 == "$prefix" || $1 == "${prefix}_"* ]] && (( ${#prefix} > ${#best} )); then
+            best=$prefix
         fi
     done
-
-    [[ -n "$best_prefix" ]] || return 1
-    printf '%s\n' "$best_prefix"
+    [[ -n $best ]] || return 1
+    printf '%s\n' "$best"
 }
 
 _internal_has_function() {
@@ -208,25 +174,17 @@ _internal_has_function() {
 }
 
 _internal_run_cmd_by_name() {
-    local cmd_name="$1"
-    local need_wait="$2"
-    shift 2
-
+    local cmd_name=$1
     echo "Running cmd_${cmd_name}..." >&2
-    if [[ "$need_wait" == 'yes' ]]; then
-        local ret
-        ret=$(select_yes_or_no)
-        if [[ "$ret" != 'yes' ]]; then
-            echo "Execution cancelled by user." >&2
-            return 1
-        fi
+    if [[ $2 == yes && $(select_yes_or_no) != yes ]]; then
+        echo 'Execution cancelled by user.' >&2
+        return 1
     fi
-
     if ! _internal_has_function "cmd_$cmd_name"; then
         echo "Error: Command function cmd_$cmd_name not found." >&2
         return 1
     fi
-    "cmd_$cmd_name" "$@"
+    "cmd_$cmd_name" "${@:3}"
 }
 
 cmd_help() { # Show commands, handlers, path routes, and usage notes.
@@ -253,7 +211,8 @@ cmd_help() { # Show commands, handlers, path routes, and usage notes.
     cat <<USAGE
 
 Usage notes:
-  Commands:  ./${cur_filename} --list --tsv    # name, alias, description
+  Commands:  ./${cur_filename} --list --tsv [filter]  # name, alias, description
+  Validate:  ./${cur_filename} --check
   Defaults:  ./${cur_filename} --target=prod <cmd>  # --flag=true or --no-flag
   End flags: ./${cur_filename} <cmd> -- <args...>
   Pause:     ./${cur_filename} -p <cmd>          # confirm cmd_* only
@@ -262,45 +221,44 @@ USAGE
 }
 
 _run_handler_func() {
-    local cmd_name="$1"
-    shift
-    local cmd_arg1="$1"
-    local func="run_${cmd_name}_handler"
-
-    echo "run $cmd_name handler:" >&2
-    if [[ "$cmd_name" == "$cmd_arg1" ]]; then
-        "$func" "${@:2}"
-    else
-        local cmd_body="${cmd_arg1#${cmd_name}_}"
-        "$func" "$cmd_body" "${@:2}"
-    fi
+    local prefix=$1 name=$2
+    shift 2
+    echo "run $prefix handler:" >&2
+    [[ $name == "$prefix" ]] || set -- "${name#${prefix}_}" "$@"
+    "run_${prefix}_handler" "$@"
 }
 
 _internal_find_path_route_func() {
-    local path="$1"
-    local i prefix func
-    local best_prefix=""
-    local best_func=""
-
-    for ((i = 0; i < ${#RUN_PATH_ROUTE_PREFIXES[@]}; i++)); do
-        prefix="${RUN_PATH_ROUTE_PREFIXES[i]}"
-        func="${RUN_PATH_ROUTE_FUNCS[i]}"
-
-        if [[ "$path" == "$prefix"* && ${#prefix} -gt ${#best_prefix} ]]; then
-            best_prefix="$prefix"
-            best_func="$func"
+    local i prefix best='' func=''
+    for i in "${!RUN_PATH_ROUTE_PREFIXES[@]}"; do
+        prefix=${RUN_PATH_ROUTE_PREFIXES[i]}
+        if [[ $1 == "$prefix"* ]] && (( ${#prefix} > ${#best} )); then
+            best=$prefix
+            func=${RUN_PATH_ROUTE_FUNCS[i]}
         fi
     done
-
-    [[ -n "$best_func" ]] || return 1
-    printf '%s\n' "$best_func"
+    [[ -n $func ]] || return 1
+    printf '%s\n' "$func"
 }
 
 run_main() {
     _internal_load_scan_data || return 1
-    if [[ $# == 2 && $1 == --list && $2 == --tsv ]]; then
+    if [[ $# == 1 && $1 == --check ]]; then
+        bash -n "$cur_path" || return 1
+        local fn
+        for fn in "${CMD_NAMES[@]/#/cmd_}" "${RUN_PATH_ROUTE_FUNCS[@]}"; do
+            _internal_has_function "$fn" || { echo "Missing function: $fn" >&2; return 1; }
+        done
+        for fn in "${HANDLER_PREFIXES[@]}"; do
+            _internal_has_function "run_${fn}_handler" || { echo "Missing handler: $fn" >&2; return 1; }
+        done
+        printf 'OK: %d commands, %d handlers, %d routes\n' "${#CMD_NAMES[@]}" "${#HANDLER_PREFIXES[@]}" "${#RUN_PATH_ROUTE_FUNCS[@]}"
+        return 0
+    fi
+    if [[ ( $# == 2 || $# == 3 ) && $1 == --list && $2 == --tsv ]]; then
         local item description
         for item in "${CMD_NAMES[@]}"; do
+            [[ $item == *"${3:-}"* || ${CMD_ALIAS_BY_NAME[$item]} == *"${3:-}"* ]] || continue
             description=${CMD_COMMENT_BY_NAME[$item]}
             printf '%s\t%s\t%s\n' "$item" "${CMD_ALIAS_BY_NAME[$item]}" "${description//$'\t'/ }"
         done
@@ -357,12 +315,9 @@ run_main() {
     for _rs_i in "${!_rs_names[@]}"; do
         _rs_name=${_rs_names[_rs_i]}
         _rs_value=${_rs_values[_rs_i]}
-        if [[ -z $_rs_route ]]; then
-            if [[ $_rs_name == cmd_* ]] || _internal_find_handler_prefix "$_rs_name" >/dev/null; then
-                echo "Error: reserved default arg name: $_rs_name" >&2
-                return 1
-            fi
-            echo "set: $_rs_name = $_rs_value" >&2
+        if [[ -z $_rs_route ]] && { [[ $_rs_name == cmd_* ]] || _internal_find_handler_prefix "$_rs_name" >/dev/null; }; then
+            echo "Error: reserved default arg name: $_rs_name" >&2
+            return 1
         fi
         printf -v "$_rs_name" '%s' "$_rs_value" || return 1
     done
@@ -406,310 +361,39 @@ run_main() {
 }
 
 run_entrypoint() {
-    local real_name
-    real_name="$(basename "$(_internal_resolve_real_path "$cur_path")")"
-    if [[ "$cur_filename" != "$real_name" ]]; then
-        if find_exact_cmd "$cur_filename" >/dev/null 2>&1 \
-           || _internal_find_handler_prefix "$cur_filename" >/dev/null 2>&1; then
-            run_main "$cur_filename" "$@"
-        else
-            run_main "$@"
+    local real_path
+    if [[ -L $cur_path ]]; then
+        real_path=$(_internal_resolve_real_path "$cur_path") || return 1
+        if [[ $cur_filename != "${real_path##*/}" ]] &&
+           { find_exact_cmd "$cur_filename" || _internal_find_handler_prefix "$cur_filename"; } >/dev/null; then
+            set -- "$cur_filename" "$@"
         fi
-    else
-        run_main "$@"
     fi
+    run_main "$@"
 }
 
 # --- OS-specific setup ---
 is_mac=false
-if [ "$(uname)" == "Darwin" ];then
-    # Mac OS X OS
-    is_mac=true
-fi
 OPEN='xdg-open'
-if $is_mac;then
+if [[ $OSTYPE == darwin* ]]; then
+    is_mac=true
     OPEN=open
 fi
 
 # --- Path Routes ---
-# Route path-like commands before command lookup.
-# Example: ./run.sh tests/cc -k smoke → run_pytest tests/cc -k smoke
-add_path_route "tests/" run_pytest
-
-run_pytest() {
-    echo "run_pytest $@"
-    # pytest "$@"
-}
 
 # --- Prefix Handlers ---
-# A handler receives commands that share one prefix:
-# - `run_test_handler` handles `test_…`
-# - `./run.sh test_demo a b` calls `run_test_handler demo a b`
-# - `./run.sh test a b` calls `run_test_handler a b`
-# Do not define run_cmd_handler — cmd_ is reserved for cmd_<name>() commands.
-run_test_handler() { # Demo prefix: test_… → remaining args.
-    echo "$@"
-}
-
-run_py_handler() { # Demo prefix: py_… → remaining args.
-    echo "$@"
-}
-
-run_dc_handler() { # Forward dc_… to docker.
-    docker "$@"
-}
 
 # --- User Default Params ---
-# Initialize shared params here so cmd_* functions can use them directly.
-# CLI values like `--target foo` are assigned before this runs and therefore
-# override these defaults.
+# CLI values are assigned before these defaults.
 _internal_init_default_params() {
     : "${target:=demo}"
     : "${target_dir:=${cur_workdir}/${target}}"
 }
 
 # --- User-defined Commands ---
-# Add new commands as `cmd_<name>()`.
-# AI: do not scan the whole file — jump to the insert marker near Entrypoint:
-#   # --- AI insert: new cmd_* functions below this line ---
-# Comment forms (see file header for full rules):
-#   cmd_foo() { # Help text only.              # default: no alias
-#   cmd_foo() { # f -> Help text.              # optional: short alias "f"
-# Never use the command name as the alias:
-#   cmd_foo() { # foo -> Help.                 # WRONG: conflicts with name
-cmd_gen() { # Generate a fresh run.sh template in the current directory.
-    local target="${PWD}/run.sh"
-
-    if [[ -e "$target" ]]; then
-        echo "run.sh already exists: $target" >&2
-        return 0
-    fi
-
-    # Keep section boundaries but leave project routes and handlers opt-in.
-    awk '
-        /^# --- Path Routes ---$/ { skip=1; print; print ""; next }
-        /^# --- Prefix Handlers ---$/ { print; print ""; next }
-        /^# --- User Default Params ---$/ { skip=0 }
-        /^# --- User-defined Commands ---$/ { skip=1; print; next }
-        /^# --- AI insert:/ { skip=0 }
-        !skip { print }
-    ' "$cur_path" > "$target" || return 1
-    chmod +x "$target" || return 1
-    echo "Generated: $target"
-}
-
-cmd_update() { # up -> Update run.sh internals before OS-specific setup.
-    local target="${PWD}/run.sh"
-    local os_marker="# --- OS-specific setup ---"
-    local path_routes_marker="# --- Path Routes ---"
-    local prefix_handlers_marker="# --- Prefix Handlers ---"
-    local user_default_params_marker="# --- User Default Params ---"
-    local user_defined_commands_marker="# --- User-defined Commands ---"
-    local entrypoint_marker="# --- Script Entrypoint ---"
-    # Structural markers in source order. The first one present in the target
-    # is used as the splice boundary; everything before it in target is
-    # replaced with everything before it in source, and everything from it
-    # onward in target is preserved.
-    local marker_chain=(
-        "$os_marker"
-        "$path_routes_marker"
-        "$prefix_handlers_marker"
-        "$user_default_params_marker"
-        "$user_defined_commands_marker"
-    )
-    local marker
-    local boundary_idx=-1
-    local insert_path_routes="no"
-    local insert_user_default_params="no"
-    local tmp m i
-
-    if [[ ! -f "$target" ]]; then
-        echo "run.sh not found: $target" >&2
-        return 1
-    fi
-
-    local migrating_fuzzy=no
-    if grep -q '^find_fuzzy_cmd()' "$target"; then
-        migrating_fuzzy=yes
-    fi
-
-    # Source must contain every structural marker.
-    for m in "${marker_chain[@]}"; do
-        if ! awk -v marker="$m" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$cur_path"; then
-            echo "Marker not found in source: $m" >&2
-            return 1
-        fi
-    done
-
-    # Source must also contain the entrypoint marker (it lives after the
-    # splice boundary and is updated separately).
-    if ! awk -v marker="$entrypoint_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$cur_path"; then
-        echo "Marker not found in source: $entrypoint_marker" >&2
-        return 1
-    fi
-
-    # Pick the earliest structural marker that exists in target as the splice
-    # boundary. Falling back through the chain lets us upgrade legacy run.sh
-    # files that predate later markers (e.g. missing # --- OS-specific setup ---).
-    for i in "${!marker_chain[@]}"; do
-        m="${marker_chain[$i]}"
-        if awk -v marker="$m" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
-            marker="$m"
-            boundary_idx=$i
-            break
-        fi
-    done
-
-    if (( boundary_idx < 0 )); then
-        echo "Marker not found in target: $os_marker" >&2
-        echo "(also tried: $path_routes_marker, $prefix_handlers_marker, $user_default_params_marker, $user_defined_commands_marker)" >&2
-        return 1
-    fi
-
-    if (( boundary_idx > 0 )); then
-        echo "Notice: target missing '$os_marker'; using '$marker' as splice boundary." >&2
-    fi
-
-    # Path Routes lives at chain index 1; only need to insert it if the
-    # boundary is before it AND target lacks it.
-    if (( boundary_idx < 1 )); then
-        if ! awk -v marker="$path_routes_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
-            insert_path_routes="yes"
-            if ! awk -v marker="$prefix_handlers_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
-                echo "Marker not found in target: $prefix_handlers_marker" >&2
-                return 1
-            fi
-        fi
-    fi
-
-    # User Default Params lives at chain index 3; only need to insert it if
-    # the boundary is before it AND target lacks it.
-    if (( boundary_idx < 3 )); then
-        if ! awk -v marker="$user_default_params_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
-            insert_user_default_params="yes"
-            if ! awk -v marker="$user_defined_commands_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
-                echo "Marker not found in target: $user_defined_commands_marker" >&2
-                return 1
-            fi
-        fi
-    fi
-
-    tmp="$(mktemp "${target}.tmp.XXXXXX")" || return 1
-
-    awk \
-        -v marker="$marker" \
-        -v path_routes_marker="$path_routes_marker" \
-        -v prefix_handlers_marker="$prefix_handlers_marker" \
-        -v user_default_params_marker="$user_default_params_marker" \
-        -v user_defined_commands_marker="$user_defined_commands_marker" \
-        -v entrypoint_marker="$entrypoint_marker" \
-        -v insert_path_routes="$insert_path_routes" \
-        -v insert_user_default_params="$insert_user_default_params" '
-        FNR == NR {
-            if ($0 == marker) {
-                source_done = 1
-            }
-            if (!source_done) {
-                source_prefix = source_prefix $0 ORS
-            }
-
-            if ($0 == path_routes_marker) {
-                in_source_path_routes = 1
-            }
-            if (in_source_path_routes && $0 == prefix_handlers_marker) {
-                in_source_path_routes = 0
-            }
-            if (in_source_path_routes) {
-                source_path_routes = source_path_routes $0 ORS
-            }
-
-            if ($0 == user_default_params_marker) {
-                in_source_user_default_params = 1
-            }
-            if (in_source_user_default_params && $0 == user_defined_commands_marker) {
-                in_source_user_default_params = 0
-            }
-            if (in_source_user_default_params) {
-                source_user_default_params = source_user_default_params $0 ORS
-            }
-
-            # Collect the entrypoint block (marker to EOF) so it can replace
-            # a stale entrypoint in the target file.
-            if ($0 == entrypoint_marker) {
-                in_source_entrypoint = 1
-            }
-            if (in_source_entrypoint) {
-                source_entrypoint = source_entrypoint $0 ORS
-            }
-
-            next
-        }
-        !target_done {
-            if ($0 == marker) {
-                printf "%s", source_prefix
-                target_done = 1
-            }
-        }
-        target_done && insert_path_routes == "yes" && $0 == prefix_handlers_marker {
-            printf "%s", source_path_routes
-        }
-        target_done && insert_user_default_params == "yes" && $0 == user_defined_commands_marker {
-            printf "%s", source_user_default_params
-        }
-        target_done && !entrypoint_replaced {
-            if ($0 == entrypoint_marker) {
-                printf "%s", source_entrypoint
-                entrypoint_replaced = 1
-            } else {
-                print
-            }
-        }
-    ' "$cur_path" "$target" > "$tmp" || {
-        rm -f "$tmp"
-        return 1
-    }
-
-    chmod --reference="$target" "$tmp" 2>/dev/null || chmod +x "$tmp"
-    mv "$tmp" "$target" || return 1
-    echo "Updated: $target"
-    if [[ "$migrating_fuzzy" == yes ]]; then
-        echo "Migration: ./run.sh no longer matches fuzzy shortcuts. Use full command names in scripts and source shell/r.sh for interactive r." >&2
-    fi
-}
-
-# Demo commands: comment layouts, shared defaults, and symlink fixture.
-cmd_show_target() { # Print shared target defaults (demo for --target).
-    printf 'target=%s\n' "$target"
-    printf 'target_dir=%s\n' "$target_dir"
-}
-
-cmd_hello()  # hi -> Say hello.
-{
-    echo "hello"
-}
-
-# st -> Show status.
-cmd_status()
-{
-    echo 'status'
-}
-
-cmd_deploy()
-# d -> Deploy.
-{
-    echo 'deploy'
-}
-
-cmd_doc()
-{
-    echo 'doc'
-}
-
 # --- AI insert: new cmd_* functions below this line ---
-# Grep this exact line; insert new cmd_*() blocks immediately below.
-# Leave `# --- Script Entrypoint ---` as the section end.
 
 # --- Script Entrypoint ---
-# Must stay last so every cmd_* / handler is defined before dispatch runs.
-# Logic lives in run_entrypoint() (launcher internals above).
+# Keep dispatch last so all functions are defined.
 run_entrypoint "$@"

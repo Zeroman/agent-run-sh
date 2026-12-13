@@ -15,7 +15,10 @@ trap 'rm -rf "$tmp_dir"' EXIT
 target_run_sh="${tmp_dir}/run.sh"
 
 # Simulate an older generated run.sh that predates the default params block.
-awk '
+awk -v examples="$ROOT_DIR/examples/commands.sh" '
+    /^# --- Script Entrypoint ---$/ {
+        while ((getline example < examples) > 0) print example
+    }
     $0 == "# --- User Default Params ---" {
         skip = 1
         next
@@ -32,7 +35,7 @@ chmod +x "$target_run_sh"
 
 (
     cd "$tmp_dir"
-    "$RUN_SH" up >/dev/null
+    bash "$ROOT_DIR/shell/manage.sh" update >/dev/null
 )
 
 if ! awk '$0 == "# --- User Default Params ---" { found = 1 } END { exit found ? 0 : 1 }' "$target_run_sh"; then
