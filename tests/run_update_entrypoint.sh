@@ -29,6 +29,8 @@ target_run_sh="${tmp_dir}/run.sh"
             if ($0 == "}") { skip_ep = 0 }
             next
         }
+        $0 == "# run-sh: shortcut-v1" { next }
+        /^# --- OS-specific setup ---$/ { print "find_fuzzy_cmd() { :; }" }
         { print }
     ' "$RUN_SH"
     printf '# --- Script Entrypoint ---\nrun_main "$@"\n'
@@ -51,7 +53,14 @@ fi
 # Run update.
 (
     cd "$tmp_dir"
-    "$RUN_SH" up >/dev/null
+    "$RUN_SH" up >/dev/null 2>first.log
+    grep -q '^Migration:' first.log
+    grep -Fxq '# run-sh: shortcut-v1' run.sh
+    source "$ROOT_DIR/shell/r.sh"
+    if ./run.sh hell >/dev/null 2>&1; then exit 1; fi
+    [[ $(r hell) == hello ]]
+    "$RUN_SH" up >/dev/null 2>second.log
+    if grep -q '^Migration:' second.log; then exit 1; fi
 )
 
 failed=0

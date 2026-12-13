@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# run-sh: shortcut-v1
+# Shared with shell/r.sh and shell/fuzzy.sh. Bump this marker on incompatible
+# changes to CMD_NAMES, CMD_ALIAS_BY_NAME, CMD_COMMENT_BY_NAME or resolver semantics.
 # Purpose:
 # - This script is a lightweight command launcher for quickly adding personal
 #   shell commands without maintaining a separate CLI framework.
@@ -39,12 +42,9 @@
 #   `# st -> Show status.`
 #   `cmd_status()`
 #
-# How input is matched and executed:
-# 1. exact command name or alias
-# 2. handler prefix like `test_…`; the longest matching handler prefix wins
-# 3. path route like `tests/…`; the longest matching path prefix wins
-# 4. fuzzy command match
-# 5. raw handler fallback
+# Dispatch: path route, exact command or alias, then longest handler prefix.
+# Only the optional interactive wrapper supplies a shortcut resolver.
+# Use ./run.sh --list --tsv for command names, aliases and descriptions.
 #
 # Symlink dispatch:
 # - If the script is invoked through a symlink whose name differs from the real
@@ -73,17 +73,11 @@
 #
 # Default args / flags (see also `./run.sh help` Usage notes):
 # - `./run.sh --target prod show_target` sets shell var `target=prod` before the cmd.
-# - Forms: `--name value`, `--name=value`, `--name` (true), `--no-name` (false).
-# - `--` stops launcher flag parsing; remaining tokens go to the command as-is.
-# - `-p` or `pause` waits after the command finishes.
-#
-# Fuzzy match rules:
-# - command names are split on `_`
-# - `_` in the input pattern is ignored
-# - the pattern may be split into non-empty pieces
-# - each piece must match the continuous prefix of a later command segment
-# - matching can start at any segment, and can skip segments
-# - segment internals are not matched as subsequences
+# - `--name=value` is explicit. `--name` consumes the next non-option value
+#   (even a command name) unless absent or starting with --, when it sets true.
+# - Use `--name=true` before a command or `--no-name` for false.
+# - `--` stops launcher parsing. Before it, -p and pause are reserved and
+#   request confirmation for cmd_* only. Route arguments are always forwarded.
 #
 # Notes for AI/code agents:
 # - Keep reusable launcher internals above `# --- OS-specific setup ---`.
@@ -199,43 +193,6 @@ select_yes_or_no() {
         echo "no"
         ;;
     esac
-}
-
-_internal_fuzzy_highlight_path() {
-    local item="$1"
-    local path="$2"
-    local highlight_start=$'\033[1;31m'
-    local highlight_end=$'\033[0m'
-    local entry index len i segment
-    local -a segments
-    local -A highlight_lens=()
-
-    IFS='_' read -r -a segments <<< "$item"
-
-    for entry in $path; do
-        index="${entry%%:*}"
-        len="${entry#*:}"
-        highlight_lens["$index"]="$len"
-    done
-
-    for ((i = 0; i < ${#segments[@]}; i++)); do
-        segment="${segments[i]}"
-        len="${highlight_lens[$i]:-0}"
-
-        if ((i > 0)); then
-            printf '_'
-        fi
-
-        if ((len > 0)); then
-            printf '%s%s%s%s' \
-                "$highlight_start" \
-                "${segment:0:len}" \
-                "$highlight_end" \
-                "${segment:len}"
-        else
-            printf '%s' "$segment"
-        fi
-    done
 }
 
 # --- Source Scan ---
@@ -425,63 +382,6 @@ _internal_scan_script_handlers() {
 }
 
 # --- Matching Rules ---
-_internal_fuzzy_match_path_from() {
-    local remaining="$1"
-    local start_index="$2"
-    local path="$3"
-    local i seg max_len len pattern_piece segment_piece next_path
-
-    if [[ -z "$remaining" ]]; then
-        echo "${path# }"
-        return 0
-    fi
-
-    for ((i = start_index; i < ${#_internal_fuzzy_segments[@]}; i++)); do
-        seg="${_internal_fuzzy_segments[i]}"
-        [[ -z "$seg" ]] && continue
-
-        max_len=${#seg}
-        if (( ${#remaining} < max_len )); then
-            max_len=${#remaining}
-        fi
-
-        for ((len = 1; len <= max_len; len++)); do
-            pattern_piece="${remaining:0:len}"
-            segment_piece="${seg:0:len}"
-            [[ "$pattern_piece" != "$segment_piece" ]] && continue
-
-            next_path="${path} ${i}:${len}"
-            if _internal_fuzzy_match_path_from "${remaining:len}" "$((i + 1))" "$next_path"; then
-                return 0
-            fi
-        done
-    done
-
-    return 1
-}
-
-_internal_fuzzy_match_path() {
-    local pattern="$1"
-    local item="$2"
-    local normalized_pattern
-    local -a _internal_fuzzy_segments
-
-    [[ -z "$pattern" || -z "$item" ]] && return 1
-
-    normalized_pattern="${pattern//_/}"
-    [[ -z "$normalized_pattern" ]] && return 1
-
-    IFS='_' read -r -a _internal_fuzzy_segments <<< "$item"
-    _internal_fuzzy_match_path_from "$normalized_pattern" 0 ""
-}
-
-_internal_fuzzy_match() {
-    local pattern="$1"
-    local item="$2"
-
-    _internal_fuzzy_match_path "$pattern" "$item" >/dev/null
-}
-
 find_exact_cmd() {
     local cmd="$1"
     local resolved
@@ -514,34 +414,6 @@ _internal_find_handler_prefix() {
     printf '%s\n' "$best_prefix"
 }
 
-
-find_fuzzy_cmd() {
-    local cmd="$1"
-    local name alias
-    local -a fuzzy_matches=()
-
-    _internal_load_scan_data || return 1
-    for name in "${CMD_NAMES[@]}"; do
-        alias="${CMD_ALIAS_BY_NAME[$name]}"
-        # Check fuzzy rule on name/alias:
-        # 1) continuous in command text
-        # 2) ordered subsequence in '_' segment initials
-        if _internal_fuzzy_match "$cmd" "$name" || _internal_fuzzy_match "$cmd" "$alias"; then
-            fuzzy_matches+=("$name")
-        fi
-    done
-
-    if [[ ${#fuzzy_matches[@]} -eq 1 ]]; then
-        echo "${fuzzy_matches[0]}"
-        return 0
-    elif [[ ${#fuzzy_matches[@]} -gt 1 ]]; then
-        # Found multiple potential commands
-        echo ${fuzzy_matches[@]}
-        return 1 # Multiple matches
-    fi
-
-    return 2 # No command found
-}
 
 _internal_has_function() {
     [[ "$(type -t "$1" 2>/dev/null)" == "function" ]]
@@ -653,12 +525,13 @@ _internal_format_help() {
 
     # Fixed usage notes (launcher features not discoverable from cmd_*/handlers).
     printf '\nUsage notes:\n'
+    printf '  Commands:  ./%s --list --tsv             # name, alias, description\n' "$cur_filename"
     printf '  Defaults:  ./%s --target prod show_target\n' "$cur_filename"
     printf '             ./%s --flag=value <cmd> …\n' "$cur_filename"
     printf '             ./%s --no-flag <cmd>          # sets flag=false\n' "$cur_filename"
-    printf '             ./%s --flag <cmd>             # sets flag=true (no value)\n' "$cur_filename"
-    printf '  End flags: ./%s -- <cmd> …               # stop launcher --flag parsing\n' "$cur_filename"
-    printf '  Pause:     ./%s -p <cmd> …  or  pause     # wait after command\n' "$cur_filename"
+    printf '             ./%s --flag=true <cmd>        # sets flag=true\n' "$cur_filename"
+    printf '  End flags: ./%s -- <cmd> …               # stop launcher parsing\n' "$cur_filename"
+    printf '  Pause:     ./%s -p <cmd> …  or  pause     # confirm cmd_* only\n' "$cur_filename"
     printf '  Symlink:   ln -s %s doc && ./doc         # same as ./%s doc\n' "$cur_filename" "$cur_filename"
     printf '             ln -s %s myrun && ./myrun hello\n' "$cur_filename"
     printf '             # link name not a cmd/alias/handler → plain script alias\n'
@@ -686,36 +559,6 @@ _internal_show_output() {
     else
         printf '%s\n' "$output"
     fi
-}
-
-_internal_show_fuzzy_matches() {
-    local matches="$1"
-    local cmd_name="$2"
-    local name alias display_name highlighted_name highlighted_alias name_path alias_path
-    local -A selected=()
-
-    for name in $matches; do
-        selected["$name"]=1
-    done
-
-    for name in "${CMD_NAMES[@]}"; do
-        [[ -z "${selected[$name]:-}" ]] && continue
-        alias="${CMD_ALIAS_BY_NAME[$name]}"
-        highlighted_name="$name"
-        highlighted_alias="$alias"
-
-        if name_path=$(_internal_fuzzy_match_path "$cmd_name" "$name"); then
-            highlighted_name=$(_internal_fuzzy_highlight_path "$name" "$name_path")
-        elif [[ -n "$alias" ]] && alias_path=$(_internal_fuzzy_match_path "$cmd_name" "$alias"); then
-            highlighted_alias=$(_internal_fuzzy_highlight_path "$alias" "$alias_path")
-        fi
-
-        display_name="$highlighted_name"
-        if [[ -n "$alias" ]]; then
-            display_name="$display_name ($highlighted_alias)"
-        fi
-        printf "  %s - %s\n" "$display_name" "${CMD_COMMENT_BY_NAME[$name]}"
-    done
 }
 
 _run_handler_func() {
@@ -773,8 +616,17 @@ run_main() {
     #    everything after it forwarded verbatim to route function)
     # 1. exact command / alias
     # 2. exact handler prefix
-    # 3. fuzzy command match
-    # 4. raw handler fallback
+    # 3. optional interactive shortcut resolver
+    if [[ $# == 2 && $1 == --list && $2 == --tsv ]]; then
+        _internal_load_scan_data || return $?
+        local item description
+        for item in "${CMD_NAMES[@]}"; do
+            description=${CMD_COMMENT_BY_NAME[$item]}
+            printf '%s\t%s\t%s\n' "$item" "${CMD_ALIAS_BY_NAME[$item]}" "${description//$'\t'/ }"
+        done
+        return 0
+    fi
+
     # If no arguments, show help
     if (($# == 0)); then
         cmd_help
@@ -784,17 +636,6 @@ run_main() {
     # Preserve argument boundaries; avoid globbing and word-splitting
     local -a cmd_param=("$@")
     local need_wait='no'
-
-    # More robustly check for and remove -p/pause flags
-    local -a filtered_params=()
-    for param in "${cmd_param[@]}"; do
-        if [[ "$param" == "-p" || "$param" == "pause" ]]; then
-            need_wait='yes'
-        else
-            filtered_params+=("$param")
-        fi
-    done
-    cmd_param=("${filtered_params[@]}")
 
     _internal_load_scan_data || return $?
 
@@ -808,6 +649,12 @@ run_main() {
     local -a _remaining_for_route=("${cmd_param[@]}")
     while ((${#_remaining_for_route[@]} > 0)); do
         _pr_arg="${_remaining_for_route[0]}"
+
+        # Ignore launcher pause tokens only before the route.
+        if [[ "$_pr_arg" == -p || "$_pr_arg" == pause ]]; then
+            _remaining_for_route=("${_remaining_for_route[@]:1}")
+            continue
+        fi
 
         # Non-flag token: check for path route
         if [[ "$_pr_arg" != --* ]]; then
@@ -847,6 +694,20 @@ run_main() {
         _pre_route_default_names+=("$_pr_name")
         _pre_route_default_values+=("$_pr_value")
     done
+
+    # Preserve the legacy pause syntax only up to the end of launcher options.
+    local param passthrough=no
+    local -a filtered_params=()
+    for param in "${cmd_param[@]}"; do
+        if [[ "$param" == -- ]]; then
+            passthrough=yes
+        elif [[ "$passthrough" == no && ( "$param" == -p || "$param" == pause ) ]]; then
+            need_wait=yes
+            continue
+        fi
+        filtered_params+=("$param")
+    done
+    cmd_param=("${filtered_params[@]}")
 
     local -a default_arg_names=()
     local -a default_arg_values=()
@@ -968,34 +829,20 @@ run_main() {
         return $?
     fi
 
-    # 4. Fuzzy match for cmd_*
-    _cmd=$(find_fuzzy_cmd "$cmd_name")
-    exit_code=$?
-    if [[ $exit_code -eq 0 && -n "$_cmd" ]]; then
-        _internal_run_cmd_by_name "$_cmd" "$need_wait" "${cmd_args[@]}"
-        return $?
-    elif [[ $exit_code -eq 1 ]]; then # Multiple matches
-        echo "Found multiple potential commands:" >&2
-        _internal_show_fuzzy_matches "$_cmd" "$cmd_name"
-        return 1
-    elif [[ $exit_code -ne 2 ]]; then # Not "no match", so it's a fatal error.
-        return $exit_code
-    fi
-
-    # --- Handler Dispatch Logic (fallback when no cmd_ function found) ---
-    if [[ $# -gt 0 ]]; then
-        local arg1="$1"
-        local raw_prefix raw_handler_func
-
-        if raw_prefix=$(_internal_find_handler_prefix "$arg1"); then
-            raw_handler_func="run_${raw_prefix}_handler"
-        fi
-        if [[ -n "${raw_prefix:-}" ]] && _internal_has_function "$raw_handler_func"; then
-            _run_handler_func "$raw_prefix" "$@"
+    # shortcut-v1 reads the loaded index. 0 prints one canonical name,
+    # 1 reports ambiguity on stderr, 2 means no match. Ignore inherited
+    # functions unless the wrapper explicitly opted in.
+    if [[ ${_RUN_SH_SHORTCUT_V1:-} == 1 ]] && declare -F _run_sh_resolve_shortcut >/dev/null; then
+        _cmd=$(_run_sh_resolve_shortcut "$cmd_name") || {
+            exit_code=$?
+            (( exit_code == 2 )) || return "$exit_code"
+            _cmd=""
+        }
+        if [[ -n "$_cmd" ]]; then
+            _internal_run_cmd_by_name "$_cmd" "$need_wait" "${cmd_args[@]}"
             return $?
         fi
     fi
-    # --- End of Handler Dispatch Logic ---
 
     # If neither cmd_ function nor handler was found
     echo "Error: Command or handler '${cmd_name}' not found." >&2
@@ -1043,7 +890,7 @@ if $is_mac;then
 fi
 
 # --- Path Routes ---
-# Route path-like commands before fuzzy matching.
+# Route path-like commands before command lookup.
 # Example: ./run.sh tests/cc -k smoke → run_pytest tests/cc -k smoke
 add_path_route "tests/" run_pytest
 
@@ -1156,6 +1003,11 @@ cmd_update() { # up -> Update run.sh internals before OS-specific setup.
     if [[ ! -f "$target" ]]; then
         echo "run.sh not found: $target" >&2
         return 1
+    fi
+
+    local migrating_fuzzy=no
+    if grep -q '^find_fuzzy_cmd()' "$target"; then
+        migrating_fuzzy=yes
     fi
 
     # Source must contain every structural marker.
@@ -1295,8 +1147,11 @@ cmd_update() { # up -> Update run.sh internals before OS-specific setup.
     }
 
     chmod --reference="$target" "$tmp" 2>/dev/null || chmod +x "$tmp"
-    mv "$tmp" "$target"
+    mv "$tmp" "$target" || return 1
     echo "Updated: $target"
+    if [[ "$migrating_fuzzy" == yes ]]; then
+        echo "Migration: ./run.sh no longer matches fuzzy shortcuts. Use full command names in scripts and source shell/r.sh for interactive r." >&2
+    fi
 }
 
 # Demo commands: comment layouts, shared defaults, and symlink fixture.

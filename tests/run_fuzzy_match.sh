@@ -2,34 +2,20 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-RUN_SH="${ROOT_DIR}/run.sh"
-
-if [[ ! -f "$RUN_SH" ]]; then
-    echo "run.sh not found at $RUN_SH" >&2
-    exit 1
-fi
-
-tmp_run_copy="$(mktemp)"
-trap 'rm -f "$tmp_run_copy"' EXIT
-
-# Drop the entrypoint line so sourcing does not execute dispatch.
-awk '$0 != "run_entrypoint \"$@\"" && $0 != "run_main \"$@\""' "$RUN_SH" > "$tmp_run_copy"
-
-# shellcheck disable=SC1090
-source "$tmp_run_copy"
+source "$ROOT_DIR/shell/fuzzy.sh"
 
 if ! type -t _internal_fuzzy_match >/dev/null 2>&1; then
-    echo "_internal_fuzzy_match is not available after sourcing run.sh" >&2
+    echo "_internal_fuzzy_match is not available after sourcing shell/fuzzy.sh" >&2
     exit 1
 fi
 
 if ! type -t _internal_fuzzy_match_path >/dev/null 2>&1; then
-    echo "_internal_fuzzy_match_path is not available after sourcing run.sh" >&2
+    echo "_internal_fuzzy_match_path is not available after sourcing shell/fuzzy.sh" >&2
     exit 1
 fi
 
 if ! type -t _internal_fuzzy_highlight_path >/dev/null 2>&1; then
-    echo "_internal_fuzzy_highlight_path is not available after sourcing run.sh" >&2
+    echo "_internal_fuzzy_highlight_path is not available after sourcing shell/fuzzy.sh" >&2
     exit 1
 fi
 
@@ -88,7 +74,7 @@ for case_item in "${path_cases[@]}"; do
 done
 
 expected_highlight=$'\033[1;31mp\033[0mzzse_xx_\033[1;31mar\033[0m'
-actual_highlight="$(_internal_fuzzy_highlight_path "pzzse_xx_ar" "0:1 2:2")"
+actual_highlight="$(IFS=$'\n\t' _internal_fuzzy_highlight_path "pzzse_xx_ar" "0:1 2:2")"
 if [[ "$actual_highlight" == "$expected_highlight" ]]; then
     echo "PASS expected path highlight"
 else
