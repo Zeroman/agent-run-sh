@@ -19,7 +19,31 @@ _run_sh_has_shortcuts() {
     return 1
 }
 
-run_shortcut() {
+# Leave existing user aliases and functions alone. In zsh, builtin r still
+# invokes history replay.
+if alias r >/dev/null 2>&1 || typeset -f r >/dev/null 2>&1; then
+    if [[ -z ${_agent_run_sh_loaded:-} ]]; then
+        echo 'agent-run-sh: r is already defined. Rename it before loading shell/r.sh.' >&2
+    fi
+    return 0
+fi
+_agent_run_sh_loaded=1
+
+function r() {
+    case ${1:-} in
+        gen|update)
+            if (( $# != 1 )); then
+                echo "Usage: r $1 (use ./run.sh $1 for a project command)" >&2
+                return 2
+            fi
+            "$_run_sh_shell_dir/../run.sh" "$1"
+            return $?
+            ;;
+    esac
+    if [[ ! -e ./run.sh ]]; then
+        echo 'No ./run.sh here. Use r gen to create one or r update to refresh an existing one.' >&2
+        return 1
+    fi
     if [ ! -x ./run.sh ] || ! _run_sh_has_shortcuts < ./run.sh; then
         ./run.sh "$@"
         return $?
@@ -27,17 +51,12 @@ run_shortcut() {
     command bash -c '
         source "$1" || exit 1
         shift
+        # Only interactive help gets a pager. Keep pipelines and TSV untouched.
+        if [[ -t 1 && ( $# == 0 || ( $# == 1 && $1 == help ) ) ]] && command -v less >/dev/null; then
+            ./run.sh "$@" | less -FRX
+            exit "${PIPESTATUS[0]}"
+        fi
         _RUN_SH_SHORTCUT_V1=1
         source ./run.sh
     ' ./run.sh "$_run_sh_shell_dir/fuzzy.sh" "$@"
 }
-
-# In zsh this shadows the history replay builtin (still available as builtin r).
-if ! alias r >/dev/null 2>&1 && ! typeset -f r >/dev/null 2>&1; then
-    function r() { run_shortcut "$@"; }
-fi
-
-# Keep existing system installations and user-defined commands intact.
-if ! command -v run_sh >/dev/null 2>&1; then
-    function run_sh() { "$_run_sh_shell_dir/../run.sh" "$@"; }
-fi

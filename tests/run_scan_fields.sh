@@ -67,7 +67,7 @@ else
     failed=1
 fi
 
-help_output="$(_internal_format_help "$CMD_DATA" "$HANDLER_DATA")"
+help_output="$(cmd_help)"
 if [[ "$help_output" == *"at_fields (at@alias)"* && "$help_output" == *"contact user@example.com"* ]]; then
     echo "PASS help output keeps @ fields intact"
 else

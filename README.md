@@ -100,12 +100,12 @@ when a distinct shorter name is needed. Check edits with `bash -n run.sh` and `.
 - **Boolean flags**: Prefer `--flag=true` (or `--no-flag` for false). A bare `--flag` consumes the next non-option token, which can accidentally swallow a command name.
 - **Argument separator (`--`)**: Everything after `--` is forwarded untouched. Before `--`, `-p` and `pause` are reserved by the launcher to prompt for confirmation (ordinary `cmd_*` commands only). After a matched path route, all trailing arguments are always forwarded.
 
-> [!WARNING]
-> Newly generated templates include demo path routes and prefix handlers—notably `dc_`, which forwards to `docker`. Review or remove them before committing.
+> [!NOTE]
+> New projects start with empty route and handler sections. The last two examples require the definitions below. Updating an existing script preserves its registered routes and handlers.
 
 ## Extending `run.sh`
 
-Beyond ordinary `cmd_<name>()` functions, the template includes these examples. Edit the existing definitions in place to avoid registering a route twice.
+Add the handlers you need in the marked sections. Edit existing definitions in place to avoid registering a route twice.
 
 - **Prefix handlers** (`# --- Prefix Handlers ---`): Group related commands under one prefix (`run_cmd_handler` is reserved).
   ```bash
@@ -138,8 +138,9 @@ After cloning as shown above, run the installer once. It uses `$SHELL` to select
 
 Open a new terminal, or run `source "$HOME/agent-run-sh/shell/r.sh"` to try it immediately. Keep the checkout in place because the startup file loads the wrapper from it.
 
-- Run `r` for project help. If you already have an alias or function named `r`, it stays active. Use `run_shortcut` instead.
-- If `run_sh` is available already, it stays unchanged. Otherwise the wrapper provides `run_sh gen` and `run_sh update` for project setup.
+- `r gen` creates `run.sh` in the current directory and leaves existing files alone.
+- `r update` refreshes the current project's launcher from the installed template.
+- `r` shows project help and `r <command>` runs a command. For project commands named `gen` or `update`, use `./run.sh gen` or `./run.sh update`.
 - To uninstall, run `"$HOME/agent-run-sh/install.sh" --uninstall` with the same shell selection. This removes only the managed startup entry and leaves the checkout and project scripts in place.
 
 From a project root, try `r cap`:
@@ -148,17 +149,17 @@ From a project root, try `r cap`:
 - **Isolation & compatibility**: Runs `./run.sh` in a separate Bash process so project code never pollutes your interactive shell. Older scripts without the `# run-sh: shortcut-v1` header run directly with their original behavior.
 
 > [!NOTE]
-> In `zsh`, the installed `r` function shadows the built-in history replay command. You can still call `builtin r`, or run `unfunction r` after sourcing `shell/r.sh` and use `run_shortcut` instead.
+> Existing aliases and functions named `r` take precedence. Rename them before loading `shell/r.sh`. In zsh, use `builtin r` for history replay.
 
 ## Upgrading
 
 Formerly **fast_cmd_bash**. Direct `./run.sh` calls no longer perform fuzzy matching—replace partial command names in CI and automation with full names or explicit aliases before upgrading.
 
-Start with a clean working tree, then run from your project root:
+With the interactive wrapper loaded and a clean working tree, run from your project root:
 
 ```bash
 git -C "$HOME/agent-run-sh" pull --ff-only
-"$HOME/agent-run-sh/run.sh" update
+r update
 git diff -- run.sh
 bash -n run.sh && ./run.sh help
 ```

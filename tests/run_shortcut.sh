@@ -12,8 +12,12 @@ source "$root/shell/r.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
-"$root/run.sh" gen
+r gen
+if grep -Eq '^(run_.*_handler\(\)|add_path_route |run_pytest\(\))' run.sh; then exit 1; fi
 awk '/^# --- Script Entrypoint ---$/ {
+    print "run_test_handler() { echo \"$@\"; }"
+    print "run_pytest() { echo run_pytest \"$@\"; }"
+    print "add_path_route tests/ run_pytest"
     print "cmd_build_app() { # ba -> Build app"
     print "    printf \"<%s>\\n\" \"$@\""
     print "}"
@@ -26,6 +30,10 @@ awk '/^# --- Script Entrypoint ---$/ {
 } { print }' run.sh > fixture
 mv fixture run.sh
 chmod +x run.sh
+cp run.sh before
+if r update extra; then exit 1; fi
+cmp before run.sh
+r update
 
 if ./run.sh bap >out 2>err; then exit 1; fi
 [[ ! -s out ]]

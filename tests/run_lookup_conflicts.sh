@@ -61,6 +61,9 @@ run_conflict_case \
     "alias 'conflict_target' for cmd_conflict_alias conflicts with command name cmd_conflict_target" \
     $'cmd_conflict_target() {\n    echo target\n}\ncmd_conflict_alias() { # conflict_target -> alias conflicts\n    echo alias\n}' || failed=1
 
+run_conflict_case "forward alias conflict" "conflicts with command name cmd_later" \
+    $'cmd_first() { # later -> alias\n    :\n}\ncmd_later() { :; }' || failed=1
+
 if [[ $failed -ne 0 ]]; then
     exit 1
 fi

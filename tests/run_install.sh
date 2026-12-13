@@ -19,7 +19,7 @@ ln -s "$tmp/profile" "$HOME/.bashrc"
 cp "$tmp/profile" "$tmp/once"
 "$install"
 cmp "$tmp/once" "$tmp/profile"
-bash --norc -c 'source "$HOME/.bashrc"; alias r | grep -q trash && [[ $(run_sh) == existing ]] && type run_shortcut >/dev/null'
+bash --norc -c 'source "$HOME/.bashrc"; alias r | grep -q trash && [[ $(run_sh) == existing ]] && ! typeset -f r >/dev/null'
 "$install" --uninstall
 "$install" --uninstall
 [[ -L $HOME/.bashrc ]]
@@ -30,7 +30,11 @@ cmp "$tmp/original" "$tmp/profile"
 "$install" --shell bash
 PATH="$(dirname "$(command -v bash)"):/usr/bin:/bin" bash --norc -c '
     source "$HOME/.bashrc"
-    run_sh gen && r hel > help.txt
+    set -e
+    if typeset -f run_sh || typeset -f run_shortcut; then exit 1; fi
+    r gen
+    r update
+    r hel > help.txt
 '
 grep -q 'Commands:' help.txt
 "$install" --uninstall
@@ -38,7 +42,7 @@ grep -q 'Commands:' help.txt
 
 "$install" --shell zsh
 if command -v zsh >/dev/null; then
-    zsh -fc 'source "$ZDOTDIR/.zshrc"; r hel' > help.txt
+    zsh -fc 'source "$ZDOTDIR/.zshrc"; r update >/dev/null && r hel' > help.txt
     grep -q 'Commands:' help.txt
 fi
 printf '# keep me\n' >> "$ZDOTDIR/.zshrc"
