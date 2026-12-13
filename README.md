@@ -13,7 +13,7 @@ Give coding agents, CI, and teammates one predictable place to discover and run 
 ### Why `agent-run-sh`?
 
 - **No extra task runner**: Commit one `run.sh` to your repo. Teammates, CI, and agents run it with Bash 4+, awk and standard Unix utilities. No `just`, `task`, `make`, or cloning this repository required.
-- **Built for coding agents**: `--list --tsv` lists commands; a `# --- AI insert` anchor lets agents add commands without reading the whole file; launcher logs go to `stderr` so command `stdout` stays pipe-friendly.
+- **Built for coding agents**: `--list --tsv` lists commands; a `# --- AI insert` anchor lets agents add commands without reading the whole file; successful dispatch adds no output to either stream.
 - **Deterministic by default**: Direct `./run.sh` calls never guess a command from a partial name. For interactive terminal use, the optional `r` wrapper lets you type `r cap` to run `check_app`.
 - **Single source of truth**: Plain Bash functions with adjacent comments—no custom DSL or separate help table to keep in sync.
 
@@ -28,9 +28,9 @@ git clone https://github.com/Zeroman/agent-run-sh.git "$HOME/agent-run-sh"
 bash "$HOME/agent-run-sh/shell/manage.sh" gen
 ```
 
-`gen` creates `./run.sh` (without overwriting an existing one). The generated file is a copy of the standalone [run.sh](run.sh) template. See [example commands](examples/commands.sh). For setup, use `r gen` and `r update` after installing the wrapper, or `bash "$HOME/agent-run-sh/shell/manage.sh" gen` and `bash "$HOME/agent-run-sh/shell/manage.sh" update` without it. For day-to-day work you only edit the **`User-defined Commands`** section near the bottom.
+`gen` creates `./run.sh` (without overwriting an existing one). The generated file is a copy of the standalone [run.sh](run.sh) template. See [example commands](examples/commands.sh). For setup, use `r gen` and `r update` after installing the wrapper, or `bash "$HOME/agent-run-sh/shell/manage.sh" gen` and `bash "$HOME/agent-run-sh/shell/manage.sh" update` without it. For day-to-day work you only edit the **`User-defined Commands`** section near the top of a new script.
 
-Add a command below the `# --- AI insert` marker (above `# --- Script Entrypoint ---`):
+Add a command below the `# --- AI insert` marker (before `# --- Launcher internals ---` in new scripts):
 
 ```bash
 cmd_check_app() { # Check Bash syntax and print forwarded arguments.
@@ -44,11 +44,9 @@ Verify discovery and execution:
 
 ```console
 $ ./run.sh --list --tsv
-help		Show commands, handlers, path routes, and usage notes.
 check_app		Check Bash syntax and print forwarded arguments.
 
 $ ./run.sh check_app -- -p "two words"
-Running cmd_check_app...
 Syntax OK
 arg=<-p>
 arg=<two words>
@@ -74,12 +72,12 @@ Use ./run.sh --list --tsv to discover commands and ./run.sh help for routes and 
 Use full command names. For commands and handlers, put -- before tool flags.
 For path routes, pass flags directly after the path.
 Edit existing cmd_<name>() functions in place. Add new ones below the `# --- AI insert`
-marker near EOF. Default to help-only comments (`# description`); only add `# <alias> ->`
+marker. Default to help-only comments (`# description`); only add `# <alias> ->`
 when a distinct shorter name is needed. Check edits with `./run.sh --check`.
 ```
 
 **TSV output format**:
-- One row per ordinary command, with no header.
+- One row per project command, with no header. The built-in help command is excluded from listings and counts.
 - Three literal-tab-separated columns: **name**, **alias**, **description** (empty fields stay empty).
 
 Use `./run.sh --list --tsv build` to return only names or aliases containing
@@ -94,7 +92,8 @@ functions without dispatching a project command.
 
 | Invocation | Behavior |
 | --- | --- |
-| `./run.sh help` | Show commands, prefix handlers, path routes, and usage notes. |
+| `./run.sh help` | Show project commands, prefix handlers and routes. |
+| `./run.sh --help` | Include launcher usage and options. |
 | `./run.sh --target=prod check_app` | Set the Bash variable `target=prod` before running the command. |
 | `./run.sh check_app -- --verbose -p` | Forward both flags unchanged to `cmd_check_app`. |
 | `./run.sh test_unit -- -k smoke` | Sample prefix handler `run_test_handler` receives `unit -k smoke`. |
@@ -169,4 +168,4 @@ git diff -- run.sh
 ./run.sh --check
 ```
 
-`update` rewrites the launcher internals and entrypoint while preserving your project's commands and sections. Review `git diff` before committing. For very old scripts without recognized section markers, generate a fresh `run.sh` in a separate directory and migrate your commands manually.
+`update` rewrites the launcher internals and entrypoint while preserving your project's commands and sections. Existing scripts keep their initialization order, so the project section may still be near the end. New scripts leave `target` and `target_dir` unset unless configured. Review `git diff` before committing. For very old scripts without recognized section markers, generate a fresh `run.sh` in a separate directory and migrate your commands manually.

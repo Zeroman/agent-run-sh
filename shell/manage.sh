@@ -13,177 +13,91 @@ cmd_gen() {
     echo "Generated: $target"
 }
 
-cmd_update() { # up -> Update run.sh internals before OS-specific setup.
-    local target="${PWD}/run.sh"
-    local os_marker="# --- OS-specific setup ---"
-    local path_routes_marker="# --- Path Routes ---"
-    local prefix_handlers_marker="# --- Prefix Handlers ---"
-    local user_default_params_marker="# --- User Default Params ---"
-    local user_defined_commands_marker="# --- User-defined Commands ---"
-    local entrypoint_marker="# --- Script Entrypoint ---"
-    # Structural markers in source order. The first one present in the target
-    # is used as the splice boundary; everything before it in target is
-    # replaced with everything before it in source, and everything from it
-    # onward in target is preserved.
-    local marker_chain=(
-        "$os_marker"
-        "$path_routes_marker"
-        "$prefix_handlers_marker"
-        "$user_default_params_marker"
-        "$user_defined_commands_marker"
-    )
-    local marker
-    local boundary_idx=-1
-    local insert_path_routes="no"
-    local insert_user_default_params="no"
-    local tmp m i
+# New scripts put project code first. Older projects can call launcher
+# functions at top level, so keep their original initialization order.
+merge_launcher() {
+    awk '
+        BEGIN {
+            marker[1] = "# --- OS-specific setup ---"
+            marker[2] = "# --- Path Routes ---"
+            marker[3] = "# --- Prefix Handlers ---"
+            marker[4] = "# --- User Default Params ---"
+            marker[5] = "# --- User-defined Commands ---"
+            marker[6] = "# --- Launcher internals ---"
+            marker[7] = "# --- Script Entrypoint ---"
+            for (i=1; i<=7; i++) section[marker[i]]=i
+        }
+        function fail(msg) {
+            print "Update refused: " msg > "/dev/stderr"
+            exit 1
+        }
+        FNR == NR {
+            if ($0 in section) {
+                part=section[$0]
+                source_count[part]++
+            }
+            template[part+0]=template[part+0] $0 ORS
+            next
+        }
+        {
+            if ($0 in section) {
+                block=section[$0]
+                if (seen[block]++ || block < last) invalid=$0
+                last=block
+            }
+            if (block == 6 && /^[[:space:]]*cmd_[a-zA-Z0-9_]+[[:space:]]*\(\)/ && !/^cmd_help\(\)/)
+                misplaced=1
+            if (block >= 1 && block <= 5) project[block]=project[block] $0 ORS
+            if ($0 == "# run-sh: project-first") modern=1
+        }
+        END {
+            for (i=1; i<=7; i++)
+                if (source_count[i]!=1) fail("invalid template section " marker[i])
+            if (misplaced) fail("move project commands above Launcher internals first")
+            if (invalid) fail("duplicate or misplaced " invalid)
+            if (!seen[5]) fail("missing " marker[5])
+            if (!seen[7]) fail("missing " marker[7])
+            if (modern && !seen[6]) fail("missing " marker[6])
+            header=template[0]
+            core=template[6]
+            if (!seen[6]) {
+                sub(/# run-sh: project-first\n/, "", header)
+                sub(/^[^\n]*\n/, "", core)
+                sub(/OS-specific setup and Launcher internals/, "OS-specific setup and Script Entrypoint", header)
+            }
+            printf "%s", header
+            if (!seen[6]) printf "%s", core
+            for (i=1; i<=5; i++) {
+                if (seen[i]) printf "%s", project[i]
+                else if (i==4) {
+                    # Pre-defaults releases used these values in generated commands.
+                    print marker[4]
+                    print "_internal_init_default_params() {"
+                    print "    : \"${target:=demo}\""
+                    print "    : \"${target_dir:=${cur_workdir}/${target}}\""
+                    print "}\n"
+                } else printf "%s", template[i]
+            }
+            if (seen[6]) printf "%s", core
+            printf "%s", template[7]
+        }
+    ' "$cur_path" "$1"
+}
 
-    if [[ ! -f "$target" ]]; then
-        echo "run.sh not found: $target" >&2
+cmd_update() {
+    local target="$PWD/run.sh" tmp migrating_fuzzy=no
+    if [[ ! -f $target || -L $target ]]; then
+        echo "Expected a regular project script at $target" >&2
         return 1
     fi
-
-    local migrating_fuzzy=no
     if grep -q '^find_fuzzy_cmd()' "$target"; then
         migrating_fuzzy=yes
     fi
-
-    # Source must contain every structural marker.
-    for m in "${marker_chain[@]}"; do
-        if ! awk -v marker="$m" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$cur_path"; then
-            echo "Marker not found in source: $m" >&2
-            return 1
-        fi
-    done
-
-    # Source must also contain the entrypoint marker (it lives after the
-    # splice boundary and is updated separately).
-    if ! awk -v marker="$entrypoint_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$cur_path"; then
-        echo "Marker not found in source: $entrypoint_marker" >&2
-        return 1
-    fi
-
-    # Pick the earliest structural marker that exists in target as the splice
-    # boundary. Falling back through the chain lets us upgrade legacy run.sh
-    # files that predate later markers (e.g. missing # --- OS-specific setup ---).
-    for i in "${!marker_chain[@]}"; do
-        m="${marker_chain[$i]}"
-        if awk -v marker="$m" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
-            marker="$m"
-            boundary_idx=$i
-            break
-        fi
-    done
-
-    if (( boundary_idx < 0 )); then
-        echo "Marker not found in target: $os_marker" >&2
-        echo "(also tried: $path_routes_marker, $prefix_handlers_marker, $user_default_params_marker, $user_defined_commands_marker)" >&2
-        return 1
-    fi
-
-    if (( boundary_idx > 0 )); then
-        echo "Notice: target missing '$os_marker'; using '$marker' as splice boundary." >&2
-    fi
-
-    # Path Routes lives at chain index 1; only need to insert it if the
-    # boundary is before it AND target lacks it.
-    if (( boundary_idx < 1 )); then
-        if ! awk -v marker="$path_routes_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
-            insert_path_routes="yes"
-            if ! awk -v marker="$prefix_handlers_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
-                echo "Marker not found in target: $prefix_handlers_marker" >&2
-                return 1
-            fi
-        fi
-    fi
-
-    # User Default Params lives at chain index 3; only need to insert it if
-    # the boundary is before it AND target lacks it.
-    if (( boundary_idx < 3 )); then
-        if ! awk -v marker="$user_default_params_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
-            insert_user_default_params="yes"
-            if ! awk -v marker="$user_defined_commands_marker" '$0 == marker { found = 1 } END { exit found ? 0 : 1 }' "$target"; then
-                echo "Marker not found in target: $user_defined_commands_marker" >&2
-                return 1
-            fi
-        fi
-    fi
-
-    tmp="$(mktemp "${target}.tmp.XXXXXX")" || return 1
-
-    awk \
-        -v marker="$marker" \
-        -v path_routes_marker="$path_routes_marker" \
-        -v prefix_handlers_marker="$prefix_handlers_marker" \
-        -v user_default_params_marker="$user_default_params_marker" \
-        -v user_defined_commands_marker="$user_defined_commands_marker" \
-        -v entrypoint_marker="$entrypoint_marker" \
-        -v insert_path_routes="$insert_path_routes" \
-        -v insert_user_default_params="$insert_user_default_params" '
-        FNR == NR {
-            if ($0 == marker) {
-                source_done = 1
-            }
-            if (!source_done) {
-                source_prefix = source_prefix $0 ORS
-            }
-
-            if ($0 == path_routes_marker) {
-                in_source_path_routes = 1
-            }
-            if (in_source_path_routes && $0 == prefix_handlers_marker) {
-                in_source_path_routes = 0
-            }
-            if (in_source_path_routes) {
-                source_path_routes = source_path_routes $0 ORS
-            }
-
-            if ($0 == user_default_params_marker) {
-                in_source_user_default_params = 1
-            }
-            if (in_source_user_default_params && $0 == user_defined_commands_marker) {
-                in_source_user_default_params = 0
-            }
-            if (in_source_user_default_params) {
-                source_user_default_params = source_user_default_params $0 ORS
-            }
-
-            # Collect the entrypoint block (marker to EOF) so it can replace
-            # a stale entrypoint in the target file.
-            if ($0 == entrypoint_marker) {
-                in_source_entrypoint = 1
-            }
-            if (in_source_entrypoint) {
-                source_entrypoint = source_entrypoint $0 ORS
-            }
-
-            next
-        }
-        !target_done {
-            if ($0 == marker) {
-                printf "%s", source_prefix
-                target_done = 1
-            }
-        }
-        target_done && insert_path_routes == "yes" && $0 == prefix_handlers_marker {
-            printf "%s", source_path_routes
-        }
-        target_done && insert_user_default_params == "yes" && $0 == user_defined_commands_marker {
-            printf "%s", source_user_default_params
-        }
-        target_done && !entrypoint_replaced {
-            if ($0 == entrypoint_marker) {
-                printf "%s", source_entrypoint
-                entrypoint_replaced = 1
-            } else {
-                print
-            }
-        }
-    ' "$cur_path" "$target" > "$tmp" || {
+    tmp=$(mktemp "${target}.tmp.XXXXXX") || return 1
+    if ! merge_launcher "$target" > "$tmp"; then
         rm -f "$tmp"
         return 1
-    }
-
+    fi
     if ! bash -n "$tmp"; then
         echo "Invalid generated script. Original left unchanged." >&2
         rm -f "$tmp"

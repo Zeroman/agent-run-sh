@@ -18,7 +18,7 @@ target_run_sh="${tmp_dir}/run.sh"
 # marker (and the body it gates). The next existing structural marker is
 # # --- Path Routes ---, which should become the splice boundary.
 awk -v examples="$ROOT_DIR/examples/commands.sh" '
-    /^# --- Script Entrypoint ---$/ {
+    /^# --- Launcher internals ---$/ {
         while ((getline example < examples) > 0) print example
     }
     $0 == "# --- OS-specific setup ---" {
@@ -28,6 +28,12 @@ awk -v examples="$ROOT_DIR/examples/commands.sh" '
     $0 == "# --- Path Routes ---" {
         skip = 0
         print
+        next
+    }
+    /^_internal_init_default_params\(\) / {
+        print
+        print "    : \"${target:=demo}\""
+        print "    : \"${target_dir:=${cur_workdir}/${target}}\""
         next
     }
     !skip { print }

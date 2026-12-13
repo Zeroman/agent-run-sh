@@ -23,10 +23,10 @@ target_run_sh="${tmp_dir}/run.sh"
 # via the launcher prefix splice (not only the EOF call site).
 {
     awk -v examples="$ROOT_DIR/examples/commands.sh" '
-        $0 == "# --- Script Entrypoint ---" {
+        $0 == "# --- Launcher internals ---" {
             while ((getline example < examples) > 0) print example
-            exit
         }
+        $0 == "# --- Script Entrypoint ---" { exit }
         /^run_entrypoint\(\) \{/ { skip_ep = 1; next }
         skip_ep {
             if ($0 == "}") { skip_ep = 0 }

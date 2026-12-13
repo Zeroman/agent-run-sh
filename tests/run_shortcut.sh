@@ -14,7 +14,7 @@ trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
 r gen
 if grep -Eq '^(run_.*_handler\(\)|add_path_route |run_pytest\(\))' run.sh; then exit 1; fi
-awk '/^# --- Script Entrypoint ---$/ {
+awk '/^# --- Launcher internals ---$/ {
     print "run_test_handler() { echo \"$@\"; }"
     print "run_pytest() { echo run_pytest \"$@\"; }"
     print "add_path_route tests/ run_pytest"

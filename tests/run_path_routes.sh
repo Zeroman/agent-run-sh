@@ -37,7 +37,7 @@ add_path_route "tests/e2e/" run_e2e
 failed=0
 
 actual="$(run_main tests/cc -k smoke)"
-expected="pytest path=tests/cc args=-k smoke target=demo"
+expected="pytest path=tests/cc args=-k smoke target="
 if [[ "$actual" == "$expected" ]]; then
     echo "PASS path route forwards full path and args"
 else
@@ -64,7 +64,7 @@ fi
 # Path routes bypass launcher default-arg parsing for args AFTER the path token,
 # but leading --flags before the path token are still parsed as launcher defaults.
 actual="$(run_main tests/demo --target prod)"
-expected="pytest path=tests/demo args=--target prod target=demo"
+expected="pytest path=tests/demo args=--target prod target="
 if [[ "$actual" == "$expected" ]]; then
     echo "PASS path route forwards trailing --flags verbatim"
 else

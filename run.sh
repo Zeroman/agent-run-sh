@@ -1,17 +1,13 @@
 #!/usr/bin/env bash
 
 # run-sh: shortcut-v1
-# Shared with shell/r.sh and shell/fuzzy.sh. Bump this marker on incompatible
-# changes to CMD_NAMES, CMD_ALIAS_BY_NAME, CMD_COMMENT_BY_NAME or resolver semantics.
+# run-sh: project-first
+# Bump shortcut-v1 if the command index or shell/fuzzy.sh resolver contract changes.
 # Bash 4+ | ./run.sh help | ./run.sh --list --tsv
-# Add cmd_<name>() below the AI insert marker near EOF. Example:
-#   cmd_build() { # b -> Build the app.
-#       make "$@"
-#   }
-# Aliases are optional and must not reuse a command name.
+# Add cmd_<name>() below the AI insert marker. Use # description or # alias -> description.
 # Use --flag=value for defaults and -- before options for the command.
 # Routes take the full path and raw arguments. Longest handler prefix wins.
-# Keep project changes below the OS-specific setup marker for updates.
+# Edit only the project sections between OS-specific setup and Launcher internals.
 
 RUN_SH_MIN_BASH_MAJOR=4
 if [[ -z "${BASH_VERSINFO[0]:-}" || "${BASH_VERSINFO[0]}" -lt "$RUN_SH_MIN_BASH_MAJOR" ]]; then
@@ -57,6 +53,28 @@ add_path_route() {
     RUN_PATH_ROUTE_FUNCS+=("$2")
 }
 
+# --- OS-specific setup ---
+is_mac=false
+OPEN='xdg-open'
+if [[ $OSTYPE == darwin* ]]; then
+    is_mac=true
+    OPEN=open
+fi
+
+# --- Path Routes ---
+
+# --- Prefix Handlers ---
+
+# --- User Default Params ---
+# CLI values are assigned before these defaults.
+_internal_init_default_params() {
+    :
+}
+
+# --- User-defined Commands ---
+# --- AI insert: new cmd_* functions below this line ---
+
+# --- Launcher internals ---
 _internal_resolve_real_path() {
     local file=$1 link
     while [[ -L $file ]]; do
@@ -96,7 +114,7 @@ _internal_scan_script_index() {
                 if (text ~ /#/) sub(/.*#/, "", text)
                 else {
                     text = lines[i+1] ~ /^[[:space:]]*#/ ? lines[i+1] : lines[i-1]
-                    if (!sub(/^[[:space:]]*#/, "", text)) text = ""
+                    if (text ~ /^# --- .* ---$/ || !sub(/^[[:space:]]*#/, "", text)) text = ""
                 }
                 gsub(/^[[:space:]]+|[[:space:]]+$/, "", text)
                 alias = ""
@@ -175,7 +193,6 @@ _internal_has_function() {
 
 _internal_run_cmd_by_name() {
     local cmd_name=$1
-    echo "Running cmd_${cmd_name}..." >&2
     if [[ $2 == yes && $(select_yes_or_no) != yes ]]; then
         echo 'Execution cancelled by user.' >&2
         return 1
@@ -187,11 +204,15 @@ _internal_run_cmd_by_name() {
     "cmd_$cmd_name" "${@:3}"
 }
 
-cmd_help() { # Show commands, handlers, path routes, and usage notes.
+cmd_help() { # List project commands, handlers and routes.
     _internal_load_scan_data || return 1
     local name alias prefix i
     printf 'Commands:\n'
+    if (( ${#CMD_NAMES[@]} == 1 )); then
+        echo '  No project commands yet. Add cmd_<name>() at the AI insert marker.'
+    fi
     for name in "${CMD_NAMES[@]}"; do
+        [[ $name == help ]] && continue
         alias=${CMD_ALIAS_BY_NAME[$name]}
         printf '  %-24s - %s\n' "$name${alias:+ ($alias)}" "${CMD_COMMENT_BY_NAME[$name]}"
     done
@@ -208,6 +229,7 @@ cmd_help() { # Show commands, handlers, path routes, and usage notes.
             printf '  %-24s - %s\n' "${RUN_PATH_ROUTE_PREFIXES[i]}…" "${RUN_PATH_ROUTE_FUNCS[i]}"
         done
     fi
+    [[ ${1:-} == --help ]] || return 0
     cat <<USAGE
 
 Usage notes:
@@ -216,14 +238,12 @@ Usage notes:
   Defaults:  ./${cur_filename} --target=prod <cmd>  # --flag=true or --no-flag
   End flags: ./${cur_filename} <cmd> -- <args...>
   Pause:     ./${cur_filename} -p <cmd>          # confirm cmd_* only
-  Symlink:   ln -s $cur_filename <command>
 USAGE
 }
 
 _run_handler_func() {
     local prefix=$1 name=$2
     shift 2
-    echo "run $prefix handler:" >&2
     [[ $name == "$prefix" ]] || set -- "${name#${prefix}_}" "$@"
     "run_${prefix}_handler" "$@"
 }
@@ -243,6 +263,7 @@ _internal_find_path_route_func() {
 
 run_main() {
     _internal_load_scan_data || return 1
+    if [[ $# == 1 && $1 == --help ]]; then cmd_help --help; return; fi
     if [[ $# == 1 && $1 == --check ]]; then
         bash -n "$cur_path" || return 1
         local fn
@@ -252,12 +273,13 @@ run_main() {
         for fn in "${HANDLER_PREFIXES[@]}"; do
             _internal_has_function "run_${fn}_handler" || { echo "Missing handler: $fn" >&2; return 1; }
         done
-        printf 'OK: %d commands, %d handlers, %d routes\n' "${#CMD_NAMES[@]}" "${#HANDLER_PREFIXES[@]}" "${#RUN_PATH_ROUTE_FUNCS[@]}"
+        printf 'OK: %d commands, %d handlers, %d routes\n' "$(( ${#CMD_NAMES[@]} - 1 ))" "${#HANDLER_PREFIXES[@]}" "${#RUN_PATH_ROUTE_FUNCS[@]}"
         return 0
     fi
     if [[ ( $# == 2 || $# == 3 ) && $1 == --list && $2 == --tsv ]]; then
         local item description
         for item in "${CMD_NAMES[@]}"; do
+            [[ $item == help ]] && continue
             [[ $item == *"${3:-}"* || ${CMD_ALIAS_BY_NAME[$item]} == *"${3:-}"* ]] || continue
             description=${CMD_COMMENT_BY_NAME[$item]}
             printf '%s\t%s\t%s\n' "$item" "${CMD_ALIAS_BY_NAME[$item]}" "${description//$'\t'/ }"
@@ -371,28 +393,6 @@ run_entrypoint() {
     fi
     run_main "$@"
 }
-
-# --- OS-specific setup ---
-is_mac=false
-OPEN='xdg-open'
-if [[ $OSTYPE == darwin* ]]; then
-    is_mac=true
-    OPEN=open
-fi
-
-# --- Path Routes ---
-
-# --- Prefix Handlers ---
-
-# --- User Default Params ---
-# CLI values are assigned before these defaults.
-_internal_init_default_params() {
-    : "${target:=demo}"
-    : "${target_dir:=${cur_workdir}/${target}}"
-}
-
-# --- User-defined Commands ---
-# --- AI insert: new cmd_* functions below this line ---
 
 # --- Script Entrypoint ---
 # Keep dispatch last so all functions are defined.

@@ -98,15 +98,12 @@ else
     failed=1
 fi
 
-if [[ "$help_output" == *"Usage notes:"* \
-   && "$help_output" == *"--target"* \
-   && "$help_output" == *"End flags:"* \
-   && "$help_output" == *"Symlink:"* ]]; then
-    echo "PASS help output includes Usage notes for defaults/--/symlink"
-else
-    echo "FAIL help output missing Usage notes section" >&2
+if [[ $help_output == *"Usage notes:"* || $help_output == *"  help "* ]]; then
+    echo "FAIL compact help contains launcher instructions" >&2
     failed=1
 fi
+full=$(run_main --help)
+[[ $full == *"Usage notes:"* && $full == *"End flags:"* && $full != *"Symlink:"* ]] || failed=1
 
 if [[ $failed -ne 0 ]]; then
     exit 1

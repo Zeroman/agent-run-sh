@@ -13,7 +13,7 @@
 ### 为什么用 `agent-run-sh`？
 
 - **无需额外任务运行器**：只需把一个 `run.sh` 提交到项目仓库。队友、CI 和 Agent 可用 Bash 4+、awk 和常用 Unix 工具运行，无需安装 `just`、`task`、`make`，也无需克隆本仓库。
-- **为编码 Agent 优化**：`--list --tsv` 直接列出命令；文件内置 `# --- AI insert` 锚点，Agent 新增命令时无需通读全文；启动器提示输出到 `stderr`，保证命令 `stdout` 纯净可管道化。
+- **为编码 Agent 优化**：`--list --tsv` 直接列出命令；文件内置 `# --- AI insert` 锚点，Agent 新增命令时无需通读全文；正常执行时启动器不额外输出日志。
 - **默认严格确定**：直接调用 `./run.sh` 不会根据缩写猜测命令，避免误执行。终端交互时，可选加载 `r` 包装函数，用 `r cap` 快速调用 `check_app`。
 - **就近维护**：命令和帮助写在一起，改函数时可以一并更新说明。
 
@@ -28,9 +28,9 @@ git clone https://github.com/Zeroman/agent-run-sh.git "$HOME/agent-run-sh"
 bash "$HOME/agent-run-sh/shell/manage.sh" gen
 ```
 
-`gen` 会在当前目录生成 `./run.sh`（若文件已存在则不会覆盖）。生成的文件是独立模板 [run.sh](run.sh) 的副本，可参考[命令示例](examples/commands.sh)。安装终端入口后用 `r gen` 和 `r update`，未安装时用 `bash "$HOME/agent-run-sh/shell/manage.sh" gen` 或将最后的 `gen` 换为 `update`。日常维护只需关注末尾的 **`User-defined Commands`** 区域。
+`gen` 会在当前目录生成 `./run.sh`（若文件已存在则不会覆盖）。生成的文件是独立模板 [run.sh](run.sh) 的副本，可参考[命令示例](examples/commands.sh)。安装终端入口后用 `r gen` 和 `r update`，未安装时用 `bash "$HOME/agent-run-sh/shell/manage.sh" gen` 或将最后的 `gen` 换为 `update`。日常维护只需关注新脚本前部的 **`User-defined Commands`** 区域。
 
-在 `# --- AI insert` 标记下方（`# --- Script Entrypoint ---` 之前）加入一个命令：
+在 `# --- AI insert` 标记下方（新脚本的 `# --- Launcher internals ---` 之前）加入一个命令：
 
 ```bash
 cmd_check_app() { # 检查 Bash 语法并打印收到的参数。
@@ -44,11 +44,9 @@ cmd_check_app() { # 检查 Bash 语法并打印收到的参数。
 
 ```console
 $ ./run.sh --list --tsv
-help		Show commands, handlers, path routes, and usage notes.
 check_app		检查 Bash 语法并打印收到的参数。
 
 $ ./run.sh check_app -- -p "two words"
-Running cmd_check_app...
 Syntax OK
 arg=<-p>
 arg=<two words>
@@ -72,13 +70,13 @@ cmd_check_app() { # ca -> 检查 Bash 语法并打印收到的参数。
 在项目根目录执行命令。先用 ./run.sh --list --tsv 查找命令，
 用 ./run.sh help 查看路径路由和前缀处理器。使用完整命令名，
 普通命令和前缀处理器用 -- 分隔底层参数。路径路由直接在路径后传参。
-修改命令时直接定位 cmd_<name>()，新增命令放在文件末尾 `# --- AI insert` 标记下方。
+修改命令时直接定位 cmd_<name>()，新增命令放在 `# --- AI insert` 标记下方。
 默认只写说明注释（`# 说明`），确需更短名称时再加 `# <别名> ->`。
 改完执行 `./run.sh --check`。
 ```
 
 **TSV 输出格式**：
-- 每行一个普通命令，无表头。
+- 每行一个项目命令，无表头。内置 help 不参与列表和计数。
 - 按制表符分隔三列：**命令名、别名、说明**（缺失字段留空）。
 
 用 `./run.sh --list --tsv build` 筛选命令名或别名包含 `build` 的行。按字面匹配，区分大小写，无匹配时输出为空。
@@ -91,7 +89,8 @@ cmd_check_app() { # ca -> 检查 Bash 语法并打印收到的参数。
 
 | 调用 | 行为 |
 | --- | --- |
-| `./run.sh help` | 列出命令、前缀处理器、路径路由及用法说明。 |
+| `./run.sh help` | 列出项目命令、前缀处理器和路径路由。 |
+| `./run.sh --help` | 同时显示启动器的用法和选项。 |
 | `./run.sh --target=prod check_app` | 执行命令前设置 Bash 变量 `target=prod`。 |
 | `./run.sh check_app -- --verbose -p` | 将两个选项原样传给 `cmd_check_app`。 |
 | `./run.sh test_unit -- -k smoke` | 示例前缀处理器 `run_test_handler` 收到 `unit -k smoke`。 |
@@ -166,4 +165,4 @@ git diff -- run.sh
 ./run.sh --check
 ```
 
-`update` 会重写公共启动器框架和入口，同时保留项目自定义命令与分段。提交前请用 `git diff` 检查差异。早期脚本若缺少可识别的分段标记，请先在其他目录生成新模板，再手动迁移项目命令。
+`update` 会重写公共启动器框架和入口，同时保留项目自定义命令与分段。旧项目保留初始化顺序，业务区可能仍位于文件末尾。新模板不预设 `target` 和 `target_dir`。提交前请用 `git diff` 检查差异。早期脚本若缺少可识别的分段标记，请先在其他目录生成新模板，再手动迁移项目命令。
