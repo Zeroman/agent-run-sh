@@ -149,20 +149,28 @@ Add the handlers you need in the marked sections. Edit existing definitions in p
 
 ## Interactive shortcuts
 
-After cloning as shown above, run the installer once. It uses `$SHELL` to select `~/.bashrc` or `${ZDOTDIR:-$HOME}/.zshrc` for the current user. Override the choice with `--shell bash` or `--shell zsh`. No sudo is needed.
+After cloning as shown above, run the installer once. It uses `$SHELL` to select `~/.bashrc` or `${ZDOTDIR:-$HOME}/.zshrc` for the current user. Override the choice with `--shell bash` or `--shell zsh`. No sudo is needed. By default, the installer copies the required files to `~/.local/share/agent-run-sh` (or `$XDG_DATA_HOME/agent-run-sh` when `XDG_DATA_HOME` is absolute) and points the startup file at that copy, so the checkout can be moved or removed afterward. Re-running the installer refreshes the copy. Developers who want the install location to follow this checkout can pass `--link` to create a symlink at that path instead (copy is the default; running without `--link` switches back to a copy).
 
 ```bash
 "$HOME/agent-run-sh/install.sh"
 ```
 
-Open a new terminal, or run `source "$HOME/agent-run-sh/shell/r.sh"` to try it immediately. Keep the checkout in place because the startup file loads the wrapper from it.
+The installer leaves unrecognized directories and links untouched. Keep the checkout outside the install directory. Open a new terminal to use the shortcuts. For immediate use or the uninstall command below, set `run_sh_dir` in the current terminal.
 
-- `r inspect [FILE]` inspects a script as text, defaulting to `./run.sh`. You can also use `bash "$HOME/agent-run-sh/shell/inspect.sh" ./run.sh`.
+```bash
+case ${XDG_DATA_HOME:-} in
+    /*) run_sh_dir="$XDG_DATA_HOME/agent-run-sh" ;;
+    *)  run_sh_dir="$HOME/.local/share/agent-run-sh" ;;
+esac
+source "$run_sh_dir/shell/r.sh"
+```
+
+- `r inspect [FILE]` inspects a script as text, defaulting to `./run.sh`. You can also use `bash "$run_sh_dir/shell/inspect.sh" ./run.sh`.
 - `r -p deploy` or `r pause deploy` asks before execution. Put the confirmation option first.
 - `r gen` creates `run.sh` in the current directory and leaves existing files alone.
 - `r update` refreshes the current project's launcher from the installed template.
 - `r` shows project help and `r <command>` runs a command. For project commands named `gen` or `update`, use `./run.sh gen` or `./run.sh update`.
-- To uninstall, run `"$HOME/agent-run-sh/install.sh" --uninstall` with the same shell selection. This removes only the managed startup entry and leaves the checkout and project scripts in place.
+- To uninstall, run `"$run_sh_dir/install.sh" --uninstall` with the same shell selection. If `XDG_DATA_HOME` has changed, set `run_sh_dir` to the original installation path. The installed script locates its registration there. This removes the selected startup entry. The installer removes the managed copy or link only after the last registered startup entry is uninstalled. The checkout and project scripts stay in place.
 
 From a project root, try `r cap`:
 - **Matching rule**: Matches prefixes of underscore-separated segments (`c` + `ap` → `check_app`), only when normal dispatch misses.
@@ -180,6 +188,7 @@ With the interactive wrapper loaded and a clean working tree, run from your proj
 
 ```bash
 git -C "$HOME/agent-run-sh" pull --ff-only
+"$HOME/agent-run-sh/install.sh"
 r update
 git diff -- run.sh
 ./run.sh --check

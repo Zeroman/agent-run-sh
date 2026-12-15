@@ -140,20 +140,28 @@ bash "$HOME/agent-run-sh/run.sh" --inspect ./run.sh
 
 ## 终端缩写
 
-完成上面的克隆后，运行一次安装脚本。它根据 `$SHELL` 选择当前用户的 `~/.bashrc` 或 `${ZDOTDIR:-$HOME}/.zshrc`。也可加 `--shell bash` 或 `--shell zsh` 指定目标。无需 sudo。
+完成上面的克隆后，运行一次安装脚本。它根据 `$SHELL` 选择当前用户的 `~/.bashrc` 或 `${ZDOTDIR:-$HOME}/.zshrc`。也可加 `--shell bash` 或 `--shell zsh` 指定目标。无需 sudo。默认情况下，安装器会把运行所需的文件复制到 `~/.local/share/agent-run-sh`（若 `XDG_DATA_HOME` 设为绝对路径，则为 `$XDG_DATA_HOME/agent-run-sh`），并把启动配置指向该副本，因此之后可以移动或删除克隆目录。再次运行安装脚本会刷新副本。开发者若希望安装位置直接跟随当前克隆目录，可加 `--link`：它会在上述位置创建指向当前克隆目录的符号链接（默认不创建链接；再次以默认方式运行会切回副本）。
 
 ```bash
 "$HOME/agent-run-sh/install.sh"
 ```
 
-新开终端即可使用。想在当前终端立即试用，可执行 `source "$HOME/agent-run-sh/shell/r.sh"`。安装后请保留克隆目录，配置会直接加载其中的脚本。
+安装器会保留无法确认归属的目录或链接。请把克隆目录放在安装目录之外。新开终端即可使用。要立即使用或执行下方的卸载命令，先在当前终端设置 `run_sh_dir`。
 
-- `r inspect [文件]` 静态扫描文件，默认读取当前目录的 `run.sh`。也可运行 `bash "$HOME/agent-run-sh/shell/inspect.sh" ./run.sh`。
+```bash
+case ${XDG_DATA_HOME:-} in
+    /*) run_sh_dir="$XDG_DATA_HOME/agent-run-sh" ;;
+    *)  run_sh_dir="$HOME/.local/share/agent-run-sh" ;;
+esac
+source "$run_sh_dir/shell/r.sh"
+```
+
+- `r inspect [文件]` 静态扫描文件，默认读取当前目录的 `run.sh`。也可运行 `bash "$run_sh_dir/shell/inspect.sh" ./run.sh`。
 - `r -p deploy` 或 `r pause deploy` 在运行前确认。只在第一位识别确认参数。
 - `r gen` 在当前目录生成 `run.sh`，已有文件不会被覆盖。
 - `r update` 用本机安装的模板更新当前项目的框架。
 - `r` 查看当前项目帮助，`r <命令>` 执行命令。若项目也有 `gen` 或 `update`，用 `./run.sh gen` 或 `./run.sh update` 调用项目自己的命令。
-- 卸载时运行 `"$HOME/agent-run-sh/install.sh" --uninstall`。如果安装时指定了 shell，卸载时也传入相同选项。只移除安装器管理的配置，不删除项目脚本或克隆目录。
+- 卸载时运行 `"$run_sh_dir/install.sh" --uninstall`。如果安装时指定了 shell，卸载时也传入相同选项。若 `XDG_DATA_HOME` 已变化，将 `run_sh_dir` 设为原安装路径即可，安装脚本会从那里定位登记文件。卸载只移除所选 shell 的配置。最后一个登记的启动文件卸载后，才会删除受管副本或链接。克隆目录和项目脚本会保留。
 
 在项目根目录试试 `r cap`：
 - **匹配规则**：按下划线分段取前缀（`c` + `ap` → `check_app`），仅在常规分派未命中时生效。
@@ -171,6 +179,7 @@ bash "$HOME/agent-run-sh/run.sh" --inspect ./run.sh
 
 ```bash
 git -C "$HOME/agent-run-sh" pull --ff-only
+"$HOME/agent-run-sh/install.sh"
 r update
 git diff -- run.sh
 ./run.sh --check
